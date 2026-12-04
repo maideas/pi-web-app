@@ -414,6 +414,22 @@ class TestConcurrencyAndResources(BaseAppTest):
         self.assertEqual(web_app.current["project"]["id"], "proj0001")
 
 
+class TestProjectListing(BaseAppTest):
+    def test_projects_sorted_by_name_case_insensitive(self):
+        entries = [
+            {"id": "p2", "name": "zeta", "path": str(self.project_dir / "zeta")},
+            self.project_entry,  # "proj" — current project
+            {"id": "p3", "name": "Alpha", "path": str(self.project_dir / "alpha")},
+        ]
+        self.registry_path.write_text(json.dumps(entries))
+        with self.client.get("/api/projects") as r:
+            self.assertEqual(r.status_code, 200)
+            projects = r.get_json()["projects"]
+        self.assertEqual([p["name"] for p in projects], ["Alpha", "proj", "zeta"])
+        self.assertTrue(projects[1]["current"])
+        self.assertFalse(projects[0]["current"])
+
+
 class TestAutoName(BaseAppTest):
     def _mock_rpc(self, messages: list[dict], session_name: str | None = None):
         def rpc(cmd: dict, timeout: float = 30.0) -> dict:

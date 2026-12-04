@@ -1302,6 +1302,13 @@ def _auto_name_locked(force: bool):
 @app.route("/api/projects")
 def list_projects():
     cur_id = current["project"]["id"] if current["project"] else None
+    projects = sorted(
+        load_projects(),
+        # Alphabetical by display name (case-insensitive), path as a
+        # stable tiebreaker. Registry order itself stays untouched —
+        # most_recent_project falls back to "first in the list".
+        key=lambda p: ((p.get("name") or "").lower(), p.get("path") or ""),
+    )
     return jsonify(
         {
             "rawToken": RAW_TOKEN,
@@ -1313,7 +1320,7 @@ def list_projects():
                     # and the user can still detach them.
                     "outsideWorkspace": project_outside_workspace(p),
                 }
-                for p in load_projects()
+                for p in projects
             ],
         }
     )
