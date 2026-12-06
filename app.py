@@ -1555,8 +1555,10 @@ def git_status_map(root: Path) -> dict[str, str] | None:
 
     Runs one repo-wide `git status --porcelain -z` and re-roots the paths
     onto the project root (which may be a subdirectory of the repo).
-    Deleted files are
-    skipped: they don't appear in directory listings anyway. An untracked
+    Deleted files are recorded as "modified": they no longer appear in
+    directory listings themselves, but the status on their path
+    propagates to the parent directory via the prefix aggregation in
+    api_list, so a deletion does not go unnoticed. An untracked
     directory is reported by git as a single `?? dir/` entry, which marks
     the whole subtree via the prefix aggregation in api_list; the same
     holds for ignored directories (`!! dir/` via --ignored).
@@ -1594,11 +1596,12 @@ def git_status_map(root: Path) -> dict[str, str] | None:
             status = "untracked"
         elif xy == "!!":
             status = "ignored"
-        elif "D" in xy:
-            continue  # deleted: not present in listings
         elif "A" in xy:
             status = "added"
         else:
+            # Includes "D" (deleted): the file is gone from the listing,
+            # but "modified" on its path marks the parent directory via
+            # git_dir_status so deletions show up as a changed directory.
             status = "modified"
         # Re-root repo-relative onto project-relative without dereferencing
         # leaf symlinks (an external symlink would otherwise escape

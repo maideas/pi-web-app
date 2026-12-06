@@ -252,6 +252,28 @@ class TestFilesystemAndSymlinks(BaseAppTest):
         self.assertEqual(by_name["real.txt"]["git"], "clean")
         self.assertEqual(by_name["internal_link"]["git"], "untracked")
 
+    def test_deleted_file_marks_parent_directory_modified(self):
+        subprocess.run(["git", "init", "-b", "main"], cwd=self.project_dir, check=True, capture_output=True)
+        sub = self.project_dir / "scripts"
+        sub.mkdir()
+        (sub / "gone.py").write_text("x\n")
+        subprocess.run(["git", "add", "."], cwd=self.project_dir, check=True, capture_output=True)
+        subprocess.run(
+            ["git", "-c", "user.name=Test", "-c", "user.email=test@example.com", "commit", "-m", "init"],
+            cwd=self.project_dir,
+            check=True,
+            capture_output=True,
+        )
+        (sub / "gone.py").unlink()
+
+        r = self.client.get("/api/list")
+        self.assertEqual(r.status_code, 200)
+        by_name = {e["name"]: e for e in r.get_json()["entries"]}
+        # The deleted file itself is gone from the listing, but its parent
+        # directory must surface the deletion as "modified".
+        self.assertNotIn("gone.py", by_name)
+        self.assertEqual(by_name["scripts"]["git"], "modified")
+
 
 class TestInputValidationAndDiffLimits(BaseAppTest):
     def test_non_dict_json_and_bad_types_return_400(self):
