@@ -56,6 +56,25 @@ Then open **http://localhost:5000** (or the machine's LAN address — see
 [security](#security) below before exposing it). Use the **Projects**
 sidebar to register or create a project directory, then start chatting.
 
+### pi credentials
+
+The app itself has no login, but the pi subprocess it spawns needs a
+**model provider credential** to be useful. pi stores these in
+`~/.pi/agent/auth.json`, created by running `pi` interactively once
+(in any directory) and using `/login` — e.g. **Sign in with an API
+key**. `/login` is a TUI command and cannot be run from this web UI, so
+make sure a credential exists before the first chat. A minimal
+`auth.json` (here: OpenRouter) looks like this:
+
+```json
+{
+  "openrouter": { "type": "api_key", "key": "sk-or-v1..." }
+}
+```
+
+See [pi's provider docs](https://github.com/earendil-works/pi) for all
+supported providers and sign-in flows.
+
 ### Configuration
 
 All settings can be passed as environment variables or kept in a local,
