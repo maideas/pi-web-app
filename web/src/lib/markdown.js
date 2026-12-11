@@ -242,10 +242,11 @@ export function renderMarkdown(text, { base = '', remoteImages = false, v = page
       else img.replaceWith(document.createTextNode(img.getAttribute('alt') || path))
     }
     // Wrap each table in a horizontal-scroll container (built here, not
-    // by the sanitizer) so a wide table gets its own scrollbar instead of
-    // stretching — and horizontally scrolling — the whole chat/viewer
-    // pane. The wrapper also carries the table's vertical margins (see
-    // .md-table-wrap in app.css).
+    // by the sanitizer) so a wide table gets its own scrollbar in chat
+    // instead of stretching the message bubble (in the file viewer,
+    // .filecontent.md overrides overflow-x so the viewer pane itself
+    // scrolls horizontally). The wrapper also carries the table's
+    // vertical margins (see .md-table-wrap in app.css).
     for (const t of [...frag.querySelectorAll('table')]) {
       const wrap = document.createElement('div')
       wrap.className = 'md-table-wrap'
