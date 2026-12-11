@@ -1,22 +1,11 @@
 <script>
   import { onMount, tick } from 'svelte'
   import { slide } from 'svelte/transition'
-  import { marked } from 'marked'
-  import GithubSlugger from 'github-slugger'
-  import DOMPurify from 'dompurify'
-  import hljs from 'highlight.js'
-  import hljsDark from 'highlight.js/styles/github-dark.css?inline'
-  import hljsLight from 'highlight.js/styles/github.css?inline'
-
-  // Inject hljs themes scoped per app theme so they don't clash
-  {
-    const style = document.createElement('style')
-    style.textContent =
-      hljsDark.replaceAll('.hljs', '[data-theme="dark"] .hljs') +
-      '\n' +
-      hljsLight.replaceAll('.hljs', '[data-theme="light"] .hljs')
-    document.head.appendChild(style)
-  }
+  import { truncate, fmtSize } from './lib/text.js'
+  import { encPath, decodeHref, normalizePath, rawUrl as rawUrlFor } from './lib/paths.js'
+  import { highlight } from './lib/syntax.js'
+  import { diffBody, renderDiff, marksForDiff, countDiffBlocks } from './lib/diff.js'
+  import { renderMarkdown } from './lib/markdown.js'
 
   // Theme (persisted). 'cream' is a light-theme variant applied via
   // data-contrast while data-theme stays "light" — so the markdown
@@ -35,173 +24,10 @@
     localStorage.setItem('theme', theme)
   })
 
-  function escapeHtml(text) {
-    return String(text).replace(/[&<>"']/g, (m) => ({
-      '&': '&amp;',
-      '<': '&lt;',
-      '>': '&gt;',
-      '"': '&quot;',
-      "'": '&#39;',
-    }[m]))
-  }
-
-  // Encode a project-relative path for use in a URL path (/raw/<token>/...,
-  // /download/...): per segment, so '/' separators survive but '?', '#'
-  // and '%' in file names don't break the URL (encodeURI leaves ?/#
-  // intact and would truncate the path server-side).
-  function encPath(p) {
-    return String(p).split('/').map(encodeURIComponent).join('/')
-  }
-
   // Per-process secret prefix for /raw/<token>/<path> (fetched from
   // /api/projects and /state) so remote web pages cannot guess /raw/ URLs.
   let rawToken = $state('')
-  function rawUrl(p) {
-    return rawToken ? `/raw/${rawToken}/${encPath(p)}` : ''
-  }
-
-  // Markdown hrefs may be percent-encoded by the author (my%20file.png);
-  // decode before re-encoding with encPath or the % would double-encode.
-  // Raw filesystem paths from the API must NOT go through this.
-  function decodeHref(href) {
-    try {
-      return decodeURIComponent(href)
-    } catch {
-      return href // malformed escape: use as-is
-    }
-  }
-
-  // Heading ids for in-page anchors are GitHub-compatible slugs; the
-  // instance is shared and reset per parse (see renderMarkdown).
-  const slugger = new GithubSlugger()
-
-  // Heading text reaches the renderer as HTML, so entities (&amp;, &#39;)
-  // must be decoded before slugging or '&' headings get the wrong id.
-  function decodeEntities(html) {
-    const el = document.createElement('textarea')
-    el.innerHTML = html
-    return el.value
-  }
-
-  // GitHub-style alert blockquotes (> [!NOTE] / [!TIP] / [!IMPORTANT] /
-  // [!WARNING] / [!CAUTION]), rendered like md-to-html-renderer: an octicon
-  // plus label as the title and a coloured left border. The marker must be
-  // alone on the first line of the blockquote, as on github.com.
-  const octicon = (name, path) =>
-    `<svg class="octicon octicon-${name}" viewBox="0 0 16 16" width="16" height="16" aria-hidden="true"><path d="${path}"></path></svg>`
-  const ALERT_ICONS = {
-    note: octicon('info', 'M0 8a8 8 0 1 1 16 0A8 8 0 0 1 0 8Zm8-6.5a6.5 6.5 0 1 0 0 13 6.5 6.5 0 0 0 0-13ZM6.5 7.75A.75.75 0 0 1 7.25 7h1a.75.75 0 0 1 .75.75v2.75h.25a.75.75 0 0 1 0 1.5h-2a.75.75 0 0 1 0-1.5h.25v-2h-.25a.75.75 0 0 1-.75-.75ZM8 6a1 1 0 1 1 0-2 1 1 0 0 1 0 2Z'),
-    tip: octicon('light-bulb', 'M8 1.5c-2.363 0-4 1.69-4 3.75 0 .984.424 1.625.984 2.304l.214.253c.223.264.47.556.673.848.284.411.537.896.621 1.49a.75.75 0 0 1-1.484.211c-.04-.282-.163-.547-.37-.847a8.456 8.456 0 0 0-.542-.68c-.084-.1-.173-.205-.268-.32C3.201 7.75 2.5 6.766 2.5 5.25 2.5 2.31 4.863 0 8 0s5.5 2.31 5.5 5.25c0 1.516-.701 2.5-1.328 3.259-.095.115-.184.22-.268.319-.207.245-.383.453-.541.681-.208.3-.33.565-.37.847a.751.751 0 0 1-1.485-.212c.084-.593.337-1.078.621-1.489.203-.292.45-.584.673-.848.075-.088.147-.173.213-.253.561-.679.985-1.32.985-2.304 0-2.06-1.637-3.75-4-3.75ZM5.75 12h4.5a.75.75 0 0 1 0 1.5h-4.5a.75.75 0 0 1 0-1.5ZM6 15.25a.75.75 0 0 1 .75-.75h2.5a.75.75 0 0 1 0 1.5h-2.5a.75.75 0 0 1-.75-.75Z'),
-    important: octicon('report', 'M0 1.75C0 .784.784 0 1.75 0h12.5C15.216 0 16 .784 16 1.75v9.5A1.75 1.75 0 0 1 14.25 13H8.06l-2.573 2.573A1.458 1.458 0 0 1 3 14.543V13H1.75A1.75 1.75 0 0 1 0 11.25Zm1.75-.25a.25.25 0 0 0-.25.25v9.5c0 .138.112.25.25.25h2a.75.75 0 0 1 .75.75v2.19l2.72-2.72a.749.749 0 0 1 .53-.22h6.5a.25.25 0 0 0 .25-.25v-9.5a.25.25 0 0 0-.25-.25Zm7 2.25v2.5a.75.75 0 0 1-1.5 0v-2.5a.75.75 0 0 1 1.5 0ZM9 9a1 1 0 1 1-2 0 1 1 0 0 1 2 0Z'),
-    warning: octicon('alert', 'M6.457 1.047c.659-1.234 2.427-1.234 3.086 0l6.082 11.378A1.75 1.75 0 0 1 14.082 15H1.918a1.75 1.75 0 0 1-1.543-2.575Zm1.763.707a.25.25 0 0 0-.44 0L1.698 13.132a.25.25 0 0 0 .22.368h12.164a.25.25 0 0 0 .22-.368Zm.53 3.996v2.5a.75.75 0 0 1-1.5 0v-2.5a.75.75 0 0 1 1.5 0ZM9 11a1 1 0 1 1-2 0 1 1 0 0 1 2 0Z'),
-    caution: octicon('stop', 'M4.47.22A.749.749 0 0 1 5 0h6c.199 0 .389.079.53.22l4.25 4.25c.141.141.22.331.22.53v6a.749.749 0 0 1-.22.53l-4.25 4.25A.749.749 0 0 1 11 16H5a.749.749 0 0 1-.53-.22L.22 11.53A.749.749 0 0 1 0 11V5c0-.199.079-.389.22-.53Zm.84 1.28L1.5 5.31v5.38l3.81 3.81h5.38l3.81-3.81V5.31L10.69 1.5ZM8 4a.75.75 0 0 1 .75.75v3.5a.75.75 0 0 1-1.5 0v-3.5A.75.75 0 0 1 8 4Zm0 8a1 1 0 1 1 0-2 1 1 0 0 1 0 2Z'),
-  }
-  const ALERT_LABELS = { note: 'Note', tip: 'Tip', important: 'Important', warning: 'Warning', caution: 'Caution' }
-  const ALERT_MARKER = /^\[!(NOTE|TIP|IMPORTANT|WARNING|CAUTION)\][^\S\n]*\n?/
-
-  // Custom marked renderers: alert blockquotes, highlighted code blocks,
-  // sanitized raw HTML, and safe image/link handling
-  marked.use({
-    renderer: {
-      blockquote(token) {
-        const match = token.text.match(ALERT_MARKER)
-        if (!match) return false // plain blockquote: default rendering
-        const kind = match[1].toLowerCase()
-        const body = marked.parse(token.text.slice(match[0].length), { async: false })
-        return `<div class="markdown-alert markdown-alert-${kind}">\n<p class="markdown-alert-title">${ALERT_ICONS[kind]}${ALERT_LABELS[kind]}</p>\n${body}</div>\n`
-      },
-      code({ text, lang }) {
-        const language = lang && hljs.getLanguage(lang) ? lang : null
-        const html = language
-          ? hljs.highlight(text, { language }).value
-          : escapeHtml(text)
-        // Language hint shown as a muted label above the block (via CSS)
-        const hint = lang ? ` data-lang="${escapeHtml(lang)}"` : ''
-        return `<pre${hint}><button class="code-copy" type="button" title="Copy code" aria-label="Copy code"></button><code class="hljs">${html}</code></pre>`
-      },
-      html(token) {
-        // Raw HTML embedded in markdown (e.g. <p align="center"> for a
-        // centered logo): sanitize and pass through instead of escaping.
-        // Forbid style/form/subresource elements and attributes: this
-        // pipeline renders agent chat output, so unscoped <style>,
-        // interactive controls, or non-<img> subresource loaders
-        // (<picture>/<source>, <video poster>, <svg><image>, srcset)
-        // must never survive. Image src rewriting and remote-image
-        // blocking are enforced uniformly via DOM traversal in
-        // renderMarkdown().
-        return DOMPurify.sanitize(token.text || '', HTML_SANITIZE)
-      },
-      image(token) {
-        // Images in markdown: data: URLs pass through; https: URLs are
-        // only auto-loaded in the file viewer (mdRemoteImages) — in the
-        // chat a prompt-injected agent could otherwise exfiltrate data
-        // through the URL of an image the browser fetches on its own, so
-        // there they become a click-through link instead. Relative paths
-        // are served inline via /raw/<token>, resolved against the
-        // markdown file's own directory (mdImageBase, set by
-        // renderMarkdown) — otherwise they'd 404 against the SPA URL.
-        const href = token.href ?? ''
-        if (/^[a-z][a-z0-9+.-]*:/i.test(href) || href.startsWith('//')) {
-          if (/^data:/i.test(href) || (mdRemoteImages && /^https:/i.test(href))) return false // default rendering
-          return remoteImagePlaceholder(href, token.text || '')
-        }
-        const path = normalizePath(mdImageBase ? `${mdImageBase}/${decodeHref(href)}` : decodeHref(href))
-        const url = rawUrl(path)
-        if (!url) return escapeHtml(token.text || path)
-        const title = token.title ? ` title="${escapeHtml(token.title)}"` : ''
-        return `<img src="${url}" alt="${escapeHtml(token.text || '')}"${title}>`
-      },
-      heading(token) {
-        // marked emits plain <hN> without ids, so in-page anchors
-        // (#table-of-contents links) would have no target. Add
-        // GitHub-compatible slug ids; the slugger is reset per parse in
-        // renderMarkdown so numbering of duplicates stays stable.
-        const html = this.parser.parseInline(token.tokens)
-        const id = slugger.slug(decodeEntities(html.replace(/<[^>]*>/g, '')))
-        return `<h${token.depth} id="${escapeHtml(id)}">${html}</h${token.depth}>\n`
-      },
-      link(token) {
-        // Drop links with unsafe schemes (javascript:, data:, ...) at
-        // render time; keep the link text. Defense in depth on top of
-        // the onMdClick handlers on chat and file viewer.
-        const href = token.href ?? ''
-        if (/^[a-z][a-z0-9+.-]*:/i.test(href) && !/^(https?|mailto):/i.test(href)) {
-          return this.parser.parseInline(token.tokens)
-        }
-        return false // safe link: default rendering
-      },
-    },
-  })
-
-  // Remote image in chat output: a plain link the user has to click
-  // (opens in a new tab via onMdClick) instead of an auto-fetched <img>.
-  // Only http(s) targets get a link; anything else is reduced to text.
-  function remoteImagePlaceholder(url, alt) {
-    const label = `🖼 ${alt || url}`
-    if (!/^(https?:|\/\/)/i.test(url)) return escapeHtml(label)
-    return `<a class="md-remote-img" href="${escapeHtml(url)}" title="remote image (not loaded automatically): ${escapeHtml(url)}">${escapeHtml(label)}</a>`
-  }
-
-  // Syntax-highlight a whole file for the viewer. Unknown languages go
-  // through highlightAuto, which is too slow for very large inputs: by
-  // default those are truncated to escaped plain text; the editor
-  // underlay passes `truncate: false` because it must render the exact
-  // buffer text or it loses alignment with the textarea.
-  function highlight(text, path, { truncate = true } = {}) {
-    const ext = path?.split('.').pop()?.toLowerCase()
-    try {
-      if (ext && hljs.getLanguage(ext)) {
-        return hljs.highlight(text, { language: ext }).value
-      }
-      if (text.length > 200_000) {
-        return truncate ? escapeHtml(text.slice(0, 200_000)) + '\n\n…(truncated)' : escapeHtml(text)
-      }
-      return hljs.highlightAuto(text).value
-    } catch {
-      // fall back to escaped plain text
-      return escapeHtml(text)
-    }
-  }
+  const rawUrl = (p) => rawUrlFor(rawToken, p)
 
   // Chat entries: { role: 'user'|'assistant'|'system', text, thinking?, images? } | { role: 'tool', ... }
   let entries = $state([])
@@ -931,114 +757,6 @@
     document.getElementById('diffblock-0')?.scrollIntoView({ block: 'center' })
   }
 
-  // Parse a full-context unified diff into the file body: header and
-  // hunk lines are dropped, the leading +/-/space marker is stripped,
-  // leaving { kind, text } per file line ('add' | 'del' | 'ctx').
-  function diffBody(text) {
-    const out = []
-    for (const line of text.split('\n')) {
-      if (line.startsWith('+++') || line.startsWith('---') || line.startsWith('@@') || /^(diff |index |new file|deleted file|similarity|rename |old mode|new mode|Binary files|\\ No newline)/.test(line)) continue
-      let kind = 'ctx'
-      if (line.startsWith('+')) kind = 'add'
-      else if (line.startsWith('-')) kind = 'del'
-      out.push({ kind, text: line.slice(1) })
-    }
-    // Drop the trailing empty context line from the diff's final newline.
-    if (out.length && out[out.length - 1].kind === 'ctx' && out[out.length - 1].text === '') out.pop()
-    return out
-  }
-
-  // Highlight an array of lines as one document (so multi-line
-  // constructs like block comments highlight correctly), then split
-  // the result back into per-line HTML. hljs only emits <span> tags;
-  // spans left open at a line break are closed at the end of the line
-  // and reopened on the next, so every returned line is balanced.
-  function highlightLines(lines, path) {
-    const ext = path?.split('.').pop()?.toLowerCase()
-    const known = ext && hljs.getLanguage(ext)
-    const text = lines.join('\n')
-    if (!known && text.length > 200_000) return lines.map(escapeHtml)
-    try {
-      const html = known
-        ? hljs.highlight(text, { language: ext }).value
-        : hljs.highlightAuto(text).value
-      const out = []
-      const open = []
-      for (const raw of html.split('\n')) {
-        let line = open.join('') + raw
-        for (const m of raw.matchAll(/<span[^>]*>|<\/span>/g)) {
-          if (m[0] === '</span>') open.pop()
-          else open.push(m[0])
-        }
-        line += '</span>'.repeat(open.length)
-        out.push(line)
-      }
-      return out
-    } catch {
-      return lines.map(escapeHtml)
-    }
-  }
-
-  // Render the in-file diff: complete file content with GitHub-style
-  // full-line backgrounds on changed lines and a +/- gutter. The first
-  // line of each changed run gets an id so the prev/next buttons can
-  // scroll to it. Syntax highlighting is applied to the new and the
-  // old file version separately (ctx+add / ctx+del lines), so deleted
-  // lines are highlighted too.
-  function renderDiff(text, path) {
-    const body = diffBody(text)
-    const newLines = highlightLines(body.filter((l) => l.kind !== 'del').map((l) => l.text), path)
-    const oldLines = highlightLines(body.filter((l) => l.kind !== 'add').map((l) => l.text), path)
-    let ni = 0
-    let oi = 0
-    let block = 0
-    let prevKind = 'ctx'
-    return body
-      .map(({ kind }) => {
-        const marker = kind === 'add' ? '+' : kind === 'del' ? '-' : ' '
-        let html
-        if (kind === 'del') html = oldLines[oi++]
-        else if (kind === 'add') html = newLines[ni++]
-        else {
-          html = newLines[ni++]
-          oi++
-        }
-        let id = ''
-        if (kind !== 'ctx' && prevKind === 'ctx') id = ` id="diffblock-${block++}"`
-        prevKind = kind
-        return `<span class="dline ${kind}"${id}><span class="dgut">${marker}</span>${html}\n</span>`
-      })
-      .join('')
-  }
-
-  // ----- overview ruler (VS Code / meld style) -----
-  // Colored marks on the right edge of the viewer, shown only while a
-  // diff is rendered: +/- runs positioned by their line index within
-  // the diff text, scaled to the full diff height.
-  function marksForDiff(diffText) {
-    const lines = diffBody(diffText)
-    const total = lines.length
-    const marks = []
-    let start = 0
-    let kind = null
-    const flush = (i) => {
-      if (kind) marks.push({ top: start / total, height: (i - start) / total, kind })
-      kind = null
-    }
-    lines.forEach((line, i) => {
-      const k = line.kind === 'ctx' ? null : line.kind
-      if (k !== kind) {
-        flush(i)
-        if (k) {
-          start = i
-          kind = k
-        }
-      }
-    })
-    flush(total)
-    return marks
-  }
-
   const rulerMarks = $derived(diffView?.diff ? marksForDiff(diffView.diff) : [])
 
   // A non-empty diff whose body parses to nothing has only metadata
@@ -1046,18 +764,6 @@
   // empty pane.
   const diffMetaOnly = $derived(!!diffView?.diff && diffBody(diffView.diff).length === 0)
 
-  // Number of diff blocks (contiguous runs of changed lines, +/- mixed)
-  // in the active diff — drives the prev/next navigation buttons. Must
-  // match the diffblock-N ids assigned by renderDiff.
-  function countDiffBlocks(text) {
-    let n = 0
-    let prevKind = 'ctx'
-    for (const { kind } of diffBody(text)) {
-      if (kind !== 'ctx' && prevKind === 'ctx') n++
-      prevKind = kind
-    }
-    return n
-  }
   const diffBlockCount = $derived(diffView?.diff && !diffMetaOnly ? countDiffBlocks(diffView.diff) : 0)
 
   // Scroll-position state: true when the viewer is scrolled on/above the
@@ -1125,7 +831,6 @@
     document.getElementById(`diffblock-${target}`)?.scrollIntoView({ block: 'center' })
     updateDiffNav()
   }
-
 
   // Toggle between rendered and plain (source) view for markdown/HTML.
   let plainView = $state(false)
@@ -1221,16 +926,6 @@
   // scrolled explicitly inside their own scroll container — the app URL
   // has no matching document fragment, so the browser default would just
   // dirty the location bar without moving the viewer/chat pane.
-  function normalizePath(p) {
-    const parts = []
-    for (const seg of p.split('/')) {
-      if (!seg || seg === '.') continue
-      if (seg === '..') parts.pop()
-      else parts.push(seg)
-    }
-    return parts.join('/')
-  }
-
   // `frag`: optional #fragment of the link — after the file is rendered,
   // scroll the viewer to that heading (links like [x](other.md#section)).
   async function openLinkedFile(path, frag = '') {
@@ -1501,127 +1196,6 @@
     }
   }
 
-  // Human-readable byte count (directory listing sizes, tool summaries).
-  function fmtSize(s) {
-    if (s == null) return ''
-    if (s < 1024) return `${s} B`
-    if (s < 1024 * 1024) return `${(s / 1024).toFixed(1)} KB`
-    return `${(s / 1024 / 1024).toFixed(1)} MB`
-  }
-
-  // Per-parse renderer context (module-scoped because marked renderers
-  // take no extra args): mdImageBase is the directory relative image
-  // paths resolve against ('' = project root for chat messages, the
-  // file's directory for the viewer); mdRemoteImages allows https:
-  // images to load automatically — only for the file viewer, see the
-  // image renderer.
-  let mdImageBase = ''
-  let mdRemoteImages = false
-  // Cache-buster for rewritten /raw/ image URLs (mdImageV): browsers
-  // (Chrome's memory cache) may reuse an image without revalidating,
-  // even on Cache-Control: no-cache responses — so a file changed on disk
-  // (e.g. by an agent run) would render stale until a hard browser
-  // refresh. A fresh v per viewer file load (selectedFile.v, new on every
-  // in-app refresh) or per chat page load (mdPageV) forces a refetch
-  // exactly when the content is re-rendered, while staying constant
-  // while a message streams (its re-renders must not refetch).
-  let mdImageV = ''
-  const mdPageV = Date.now()
-  const bustUrl = (url, v) => (v ? `${url}${url.includes('?') ? '&' : '?'}v=${v}` : url)
-  // Shared sanitizer deny-lists. Forbid style/form controls and every
-  // HTML/SVG subresource-loading element or attribute outside <img> so
-  // prompt-injected chat output cannot trigger outbound image fetches
-  // via <img srcset>, <picture>/<source>, <video poster>, or <svg><image>.
-  // MD_SANITIZE keeps what our renderers emit: code-copy <button>,
-  // heading ids, data-lang, alert octicon <svg>/<path>, and marked's
-  // disabled task-list <input> checkboxes.
-  const MD_FORBID_TAGS = [
-    'style', 'form', 'select', 'textarea', 'dialog',
-    'picture', 'source', 'video', 'audio',
-    'image', 'feImage', 'use', 'foreignObject',
-  ]
-  const MD_FORBID_ATTR = ['style', 'srcset', 'poster']
-  const HTML_SANITIZE = {
-    FORBID_TAGS: [...MD_FORBID_TAGS, 'input', 'button'],
-    FORBID_ATTR: MD_FORBID_ATTR,
-  }
-  const MD_SANITIZE = {
-    FORBID_TAGS: MD_FORBID_TAGS,
-    FORBID_ATTR: MD_FORBID_ATTR,
-  }
-
-  function remoteImagePlaceholderNode(url, alt) {
-    const label = `🖼 ${alt || url}`
-    if (!/^(https?:|\/\/)/i.test(url)) return document.createTextNode(label)
-    const a = document.createElement('a')
-    a.className = 'md-remote-img'
-    a.setAttribute('href', url)
-    a.setAttribute('title', `remote image (not loaded automatically): ${url}`)
-    a.textContent = label
-    return a
-  }
-
-  function renderMarkdown(text, base = '', { remoteImages = false, v = mdPageV } = {}) {
-    mdImageBase = base
-    mdRemoteImages = remoteImages
-    mdImageV = String(v ?? '')
-    slugger.reset()
-    try {
-      const parsed = marked.parse(text ?? '', { async: false })
-      const frag = DOMPurify.sanitize(parsed, { ...MD_SANITIZE, RETURN_DOM_FRAGMENT: true })
-      const rawPrefix = rawToken ? `/raw/${rawToken}/` : ''
-      // Enforce image policy on the real parsed DOM tree (covers both
-      // markdown images and raw HTML <img> regardless of attribute syntax).
-      for (const img of frag.querySelectorAll('img')) {
-        img.removeAttribute('srcset')
-        const src = (img.getAttribute('src') ?? '').trim()
-        if (!src) {
-          img.remove()
-          continue
-        }
-        if (rawPrefix && src.startsWith(rawPrefix)) {
-          // Already a /raw/<token>/ URL (emitted by the image renderer or
-          // authored HTML): keep it, but re-bust so a changed file on
-          // disk is not served from the browser's memory cache.
-          img.setAttribute('src', bustUrl(src, mdImageV))
-          continue
-        }
-        if (/^[a-z][a-z0-9+.-]*:/i.test(src) || src.startsWith('//')) {
-          if (/^data:/i.test(src) || (remoteImages && /^https:/i.test(src))) continue
-          img.replaceWith(remoteImagePlaceholderNode(src, img.getAttribute('alt') ?? ''))
-          continue
-        }
-        if (src.startsWith('/')) {
-          // Same-origin non-/raw/ paths are not allowed to auto-fetch in chat.
-          if (!remoteImages) img.remove()
-          continue
-        }
-        const path = normalizePath(base ? `${base}/${decodeHref(src)}` : decodeHref(src))
-        const url = bustUrl(rawUrl(path), mdImageV)
-        if (url) img.setAttribute('src', url)
-        else img.replaceWith(document.createTextNode(img.getAttribute('alt') || path))
-      }
-      // Wrap each table in a horizontal-scroll container (built here, not
-      // by the sanitizer) so a wide table gets its own scrollbar instead of
-      // stretching — and horizontally scrolling — the whole chat/viewer
-      // pane. The wrapper also carries the table's vertical margins (see
-      // .md-table-wrap in app.css).
-      for (const t of [...frag.querySelectorAll('table')]) {
-        const wrap = document.createElement('div')
-        wrap.className = 'md-table-wrap'
-        t.replaceWith(wrap)
-        wrap.appendChild(t)
-      }
-      const div = document.createElement('div')
-      div.appendChild(frag)
-      return div.innerHTML
-    } finally {
-      mdImageBase = ''
-      mdRemoteImages = false
-      mdImageV = ''
-    }
-  }
-
   // Auto-scroll keeps up with streaming only while the user is at (near)
   // the bottom; scrolling up stops it, scrolling back down resumes it.
   // The position is measured synchronously at call time — before the
@@ -1682,7 +1256,7 @@
       const e = mdRenderEntry
       mdRenderEntry = null
       if (e) {
-        e.mdHtml = renderMarkdown(e.text)
+        e.mdHtml = renderMarkdown(e.text, { rawToken })
         scrollToBottom()
       }
     }, MD_RENDER_MS)
@@ -1694,7 +1268,7 @@
     clearTimeout(mdRenderTimer)
     mdRenderTimer = null
     mdRenderEntry = null
-    entry.mdHtml = renderMarkdown(entry.text)
+    entry.mdHtml = renderMarkdown(entry.text, { rawToken })
   }
 
   // Message navigator: the dots in the gap between chat and file panes.
@@ -1737,11 +1311,6 @@
     await tick()
     requestAnimationFrame(() => jumpToMessage(i))
   }
-  function truncate(text, n = 80) {
-    const t = (text ?? '').replace(/\s+/g, ' ').trim()
-    return t.length > n ? t.slice(0, n) + '…' : t
-  }
-
   // One-line argument summary for a tool entry, shown in the blue
   // command style next to the tool name (same for live and reloaded
   // entries — args shape is identical). Mirrors pi's own TUI call
@@ -2489,7 +2058,7 @@
               entries.pop()
             }
           } else if (text || thinking) {
-            entries.push({ role: 'assistant', text, thinking, mdHtml: renderMarkdown(text) })
+            entries.push({ role: 'assistant', text, thinking, mdHtml: renderMarkdown(text, { rawToken }) })
           }
           // Live token/cost update once per completed assistant message.
           refreshStatsDebounced()
@@ -2959,7 +2528,7 @@
     const data = await apiPost('/prompt', body)
     if (!data.success) {
       const text = `⚠️ ${data.error ?? 'prompt rejected'}`
-      entries.push({ role: 'assistant', text, mdHtml: renderMarkdown(text) })
+      entries.push({ role: 'assistant', text, mdHtml: renderMarkdown(text, { rawToken }) })
     }
   }
 
@@ -3045,7 +2614,7 @@
         for (const c of m.content ?? []) {
           if (c.type === 'toolCall' && c.id) argsByCallId.set(c.id, c.arguments ?? {})
         }
-        if (text || thinking) entries.push({ role: 'assistant', text, thinking, mdHtml: renderMarkdown(text) })
+        if (text || thinking) entries.push({ role: 'assistant', text, thinking, mdHtml: renderMarkdown(text, { rawToken }) })
       } else if (m.role === 'toolResult') {
         entries.push({
           role: 'tool',
@@ -3710,7 +3279,7 @@
           {:else if selectedFile.text !== null && isMarkdown(selectedFile.path) && !plainView}
             <!-- svelte-ignore a11y_click_events_have_key_events -->
             <!-- svelte-ignore a11y_no_static_element_interactions -->
-            <div class="filecontent md" onclick={(e) => onMdClick(e, selectedFile.path.split('/').slice(0, -1).join('/'))}>{@html renderMarkdown(selectedFile.text, selectedFile.path.split('/').slice(0, -1).join('/'), { remoteImages: true, v: selectedFile.v })}</div>
+            <div class="filecontent md" onclick={(e) => onMdClick(e, selectedFile.path.split('/').slice(0, -1).join('/'))}>{@html renderMarkdown(selectedFile.text, { base: selectedFile.path.split('/').slice(0, -1).join('/'), remoteImages: true, v: selectedFile.v, rawToken })}</div>
           {:else if selectedFile.text !== null && isHtml(selectedFile.path) && !plainView}
             <div class="filecontent html">
               {#if rawToken}

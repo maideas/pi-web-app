@@ -267,7 +267,8 @@ Browser  <--SSE / REST-->  Flask (app.py)  <--JSONL stdin/stdout-->  pi --mode r
 | Path | Description |
 |---|---|
 | [`app.py`](app.py) | Flask backend: pi subprocess management, RPC bridging, REST/SSE API, static hosting |
-| [`web/src/App.svelte`](web/src/App.svelte) | Entire SPA: chat, toolbar, sessions, slash commands, file browser/viewer |
+| [`web/src/App.svelte`](web/src/App.svelte) | Main SPA component: chat, toolbar, sessions, slash commands, file browser/viewer |
+| [`web/src/lib/`](web/src/lib/) | Pure frontend helpers: text/path utilities, highlight.js wrapper, diff parser/renderer, shared markdown pipeline |
 | [`web/src/app.css`](web/src/app.css) | All styles; light/cream/dark themes via CSS custom properties |
 | [`web/src/main.js`](web/src/main.js) | Svelte entry point (mounts `App`) |
 | [`web/index.html`](web/index.html) | Vite HTML entry |

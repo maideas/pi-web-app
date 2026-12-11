@@ -72,13 +72,16 @@ frontend notes.
   while relative assets inside the preview resolve automatically. Don't
   tighten that without re-testing the HTML preview with relative assets.
 - Chat markdown must never auto-load remote images (exfiltration channel
-  for prompt-injected agent output): `renderMarkdown` only allows them
+  for prompt-injected agent output): `renderMarkdown` in
+  [web/src/lib/markdown.js](web/src/lib/markdown.js) only allows them
   with `{ remoteImages: true }`, which the file viewer passes, strips
-  alternate HTML/SVG subresource loaders (`srcset`, `poster`, `<picture>`,
-  `<source>`, `<video>`, `<audio>`, `<svg><image>`, `<feImage>`, `<use>`,
-  `<foreignObject>`), and enforces `<img>` src rewriting on the parsed
-  DOMPurify fragment. Keep the code-copy `<button>`, heading ids,
-  `data-lang` and the alert `<svg>` allowed when changing `MD_SANITIZE`.
+  alternate HTML/SVG subresource loaders (`srcset`, `poster`,
+  `background`, `<picture>`, `<source>`, `<video>`, `<audio>`,
+  `<svg><image>`, `<feImage>`, `<use>`, `<foreignObject>`, plus `<svg>`
+  in raw HTML and `<map>`/`<area>`), and enforces `<img>` src rewriting
+  on the parsed DOMPurify fragment. Keep the code-copy `<button>`,
+  heading ids, `data-lang` and the alert `<svg>` allowed when changing
+  `MD_SANITIZE`.
 
 ## pi RPC facts learned the hard way
 
