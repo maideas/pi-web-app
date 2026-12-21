@@ -111,7 +111,8 @@ its own registry, pi subprocess, and sessions.
 
 ### Chat
 
-- Markdown rendering with LaTeX math (KaTeX), Mermaid diagrams, syntax
+- Markdown rendering with LaTeX math (KaTeX), Mermaid diagrams (with
+  per-diagram zoom controls and Source/Diagram toggle), syntax
   highlighting, collapsible thinking/tool blocks, copy buttons for
   messages and code blocks
 - **Steerable:** the input stays usable while the agent works — send to
@@ -153,9 +154,10 @@ its own registry, pi subprocess, and sessions.
 - Project file browser with markdown (incl. working in-page anchor
   links, YAML frontmatter, LaTeX math, Mermaid diagrams), HTML, and
   image preview, git status badges, an in-file git diff view (full file,
-  changed lines highlighted), download, and delete. The browser pane
-  expands on hover (re-measured on directory change, max 80% of the
-  window height) and eases back when the mouse leaves
+  changed lines highlighted), file/directory creation, download, and
+  delete. The browser pane expands on hover (re-measured on directory
+  change, max 80% of the window height) and eases back when the mouse
+  leaves
 - **Text edit mode:** a syntax-highlighted editor (highlighted
   underlay + transparent textarea) with Ctrl+S save, Esc quit, and
   optimistic concurrency against agent-side edits — a save that would
@@ -292,7 +294,7 @@ Browser  <--SSE / REST-->  Flask (app.py)  <--JSONL stdin/stdout-->  pi --mode r
 |---|---|
 | [`app.py`](app.py) | Flask backend: pi subprocess management, RPC bridging, REST/SSE API, static hosting |
 | [`web/src/App.svelte`](web/src/App.svelte) | Main SPA component: chat, toolbar, sessions, slash commands, file browser/viewer |
-| [`web/src/lib/`](web/src/lib/) | Pure frontend helpers: text/path utilities, highlight.js wrapper, diff parser/renderer, shared markdown pipeline |
+| [`web/src/lib/`](web/src/lib/) | Pure frontend helpers: text/path utilities, highlight.js wrapper, diff parser/renderer, shared markdown pipeline, Mermaid diagram hydrator |
 | [`web/src/app.css`](web/src/app.css) | All styles; light/cream/dark themes via CSS custom properties |
 | [`web/src/main.js`](web/src/main.js) | Svelte entry point (mounts `App`) |
 | [`web/index.html`](web/index.html) | Vite HTML entry |
@@ -417,10 +419,13 @@ Paths for `/api/list`, `/api/file`, `/api/diff`, `/api/file/delete`,
 `/api/file/create`, `/api/file/save`, `/raw/*`, and `/download/*` are
 confined to the current project's root, which itself must lie inside the
 workspace root (traversal attempts get 403; symlinks are resolved before
-the containment check). POST endpoints require an
+the containment check, except `/api/file/delete` unlinks a leaf symlink
+without dereferencing its target). POST endpoints require an
 `X-Requested-With: XMLHttpRequest` header (CSRF protection, 403
 otherwise), and every endpoint rejects requests labelled
 `Sec-Fetch-Site: cross-site` by the browser (403), except top-level GET
-navigations. POST endpoints validate their JSON bodies and return 400 on
-missing fields; RPC calls time out after 30 s with a
-`{"success": false, "error": "timeout"}` response.
+navigations and passive `no-cors` subresource loads of `/raw/<token>/*`.
+POST endpoints validate their JSON bodies and return 400 on missing
+fields; RPC calls time out after 30 s by default (300 s for `/compact`
+and `/export_html`) with a `{"success": false, "error": "timeout"}`
+response.

@@ -30,7 +30,7 @@
   let rawToken = $state('')
   const rawUrl = (p) => rawUrlFor(rawToken, p)
 
-  // Chat entries: { role: 'user'|'assistant'|'system', text, thinking?, images? } | { role: 'tool', ... }
+  // Chat entries: { role: 'user'|'assistant'|'system', text, thinking?, mdHtml?, images? } | { role: 'tool'|'bash'|'notice', ... }
   let entries = $state([])
   // Lazy chat history: only the last CHAT_PAGE entries are rendered
   // after a history load (markdown + highlight.js per message is the
@@ -3521,10 +3521,10 @@
            analytic AA and render all bars identically at any zoom. -->
       <svg viewBox="0 0 16 16" width="16" height="16" aria-hidden="true"><path d="M1 2.75A.75.75 0 0 1 1.75 2h12.5a.75.75 0 0 1 0 1.5H1.75A.75.75 0 0 1 1 2.75Zm0 5A.75.75 0 0 1 1.75 7h12.5a.75.75 0 0 1 0 1.5H1.75A.75.75 0 0 1 1 7.75ZM1.75 12h12.5a.75.75 0 0 1 0 1.5H1.75a.75.75 0 0 1 0-1.5Z"/></svg>
     </button>
-    <!-- Project name pill next to the hamburger (same style/height), so
-         the current project is always visible; only in the views whose
-         top row is free (the others show their own pane header there).
-         Tapping it opens the Projects view. -->
+    <!-- Project / session name pill next to the hamburger (same style/height),
+         so the current project (and session, when named) is always visible;
+         only in the views whose top row is free (the others show their own
+         pane header there). Tapping it opens the Projects view. -->
     {#if ['chat', 'files', 'viewer'].includes(mobileView)}
       <button class="fab-project" class:none={!currentProject} title={currentProject?.path ?? ''} onclick={() => setMobileView('projects')}>
         {currentProject?.name ?? 'no project'}{#if currentProject && currentSessionName}<span class="fab-session">{` / ${currentSessionName}`}</span>{/if}

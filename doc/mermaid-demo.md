@@ -11,7 +11,7 @@ tags:
 
 # Mermaid Diagram Rendering Examples
 
-Hover any rendered diagram for the **Source / Diagram** toggle and copy button. Switch between light, cream, and dark themes in Settings to see diagrams re-theme live. See also [latex-math-demo.md](latex-math-demo.md) and [theme-preview.md](theme-preview.md).
+Hover any rendered diagram for the zoom controls (**− / Fit / +**), the **Source / Diagram** toggle, and the copy button. Switch between light, cream, and dark themes in Settings to see diagrams re-theme live. See also [latex-math-demo.md](latex-math-demo.md) and [theme-preview.md](theme-preview.md).
 
 ## 1. Flowchart
 

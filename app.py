@@ -413,10 +413,10 @@ class PiProcess:
             time.sleep(0.2)
         # Process is gone. Fail all waiting RPC callers right away
         # instead of letting them run into their full timeout, and tell
-        # the SSE subscribers: their stream is attached to this (now
-        # dead) process and would otherwise keep looking alive via the
-        # 15 s keepalives. Reconnecting hits /events, whose pi() call
-        # respawns the process and resumes the latest session.
+        # the SSE subscribers right away (rather than waiting for the
+        # 5 s keepalive check in /events to close the stream).
+        # Reconnecting hits /events, whose pi() call respawns the
+        # process and resumes the latest session.
         # Suppressed for an intentional stop(): those flows (project
         # switch) broadcast their own event and the tabs reconnect on
         # that.

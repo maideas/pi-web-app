@@ -4,7 +4,7 @@ Svelte 5 + Vite frontend served by [`app.py`](../app.py) (Flask). It connects
 to the Flask backend via SSE (`/events`) and REST endpoints to chat with a
 `pi --mode rpc` subprocess: send prompts (with image/text attachments),
 switch models and thinking levels, browse and resume sessions, watch
-token/cost/context stats, browse/preview/download/delete project files,
+token/cost/context stats, browse/preview/create/download/delete project files,
 and inspect per-file git diffs as an in-file diff view with changed
 lines highlighted, and edit text files in a syntax-highlighted edit
 mode (transparent textarea over an hljs-rendered underlay) with
@@ -42,4 +42,7 @@ component state:
   [AGENTS.md](../AGENTS.md) before touching its sanitizer configuration
 - [`mermaid.js`](src/lib/mermaid.js) — lazy-loaded, theme-aware,
   SVG-sanitized Mermaid diagram hydrator (`hydrateMermaid`,
-  `renderMermaidSvg`) shared by chat messages and the markdown viewer
+  `renderMermaidSvg`, `applyMermaidZoom`, `stepMermaidZoom`; also builds
+  the per-diagram hover toolbar with zoom controls, Source/Diagram
+  toggle, and copy button) shared by chat messages and the markdown
+  viewer

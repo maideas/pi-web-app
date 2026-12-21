@@ -126,7 +126,6 @@ LIMIT 5;
 - [`web/README.md`](../web/README.md) — up into `web/`
 - [`web/src/app.css`](../web/src/app.css) — the theme variables themselves
 - [`AGENTS.md`](../AGENTS.md) — project conventions
-- [`brainstorming-about-project-handling.md`](brainstorming-about-project-handling.md) — design notes
 
 ---
 

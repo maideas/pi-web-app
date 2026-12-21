@@ -1147,8 +1147,8 @@ aside {
 }
 
 /* Mermaid diagrams (```mermaid fences, hydrated lazily by mermaid.js):
-   keep the source <pre> hidden while rendered, with a hover toolbar to
-   toggle Source/Diagram or copy the source. */
+   keep the source <pre> hidden while rendered, with a hover toolbar for
+   zoom controls (− / Fit / +), Source/Diagram toggle, and copying source. */
 .md .md-mermaid {
   position: relative;
   margin: 1em 0;
@@ -2586,8 +2586,8 @@ select {
     box-shadow: 0 2px 8px rgba(0, 0, 0, 0.25);
     cursor: pointer;
   }
-  /* Project name pill: right of the hamburger, same height and look,
-     spanning the remaining width with the same 12px side margin */
+  /* Project / session name pill: right of the hamburger, same height and
+     look, spanning the remaining width with the same 12px side margin */
   .fab-project {
     position: fixed;
     top: 12px;
