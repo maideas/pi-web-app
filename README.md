@@ -111,9 +111,9 @@ its own registry, pi subprocess, and sessions.
 
 ### Chat
 
-- Markdown rendering with LaTeX math (KaTeX), syntax highlighting,
-  collapsible thinking/tool blocks, copy buttons for messages and code
-  blocks
+- Markdown rendering with LaTeX math (KaTeX), Mermaid diagrams, syntax
+  highlighting, collapsible thinking/tool blocks, copy buttons for
+  messages and code blocks
 - **Steerable:** the input stays usable while the agent works — send to
   queue a steering message, or abort
 - Image and text-file attachments
@@ -146,11 +146,11 @@ its own registry, pi subprocess, and sessions.
 ### Files
 
 - Project file browser with markdown (incl. working in-page anchor
-  links, LaTeX math), HTML, and image preview, git status badges, an
-  in-file git diff view (full file, changed lines highlighted),
-  download, and delete. The browser pane expands on hover (re-measured
-  on directory change, max 80% of the window height) and eases back
-  when the mouse leaves
+  links, YAML frontmatter, LaTeX math, Mermaid diagrams), HTML, and
+  image preview, git status badges, an in-file git diff view (full file,
+  changed lines highlighted), download, and delete. The browser pane
+  expands on hover (re-measured on directory change, max 80% of the
+  window height) and eases back when the mouse leaves
 - **Text edit mode:** a syntax-highlighted editor (highlighted
   underlay + transparent textarea) with Ctrl+S save, Esc quit, and
   optimistic concurrency against agent-side edits — a save that would
@@ -230,6 +230,15 @@ commands directly (the `/bash` endpoint).
   `<annotation>`). It bypasses the main sanitizer deny-lists via a
   placeholder scheme — see `mathSlots` in
   [`web/src/lib/markdown.js`](web/src/lib/markdown.js).
+- **Mermaid diagrams are lazy-loaded, strict-mode, and SVG-sanitized:**
+  ` ```mermaid ` fences stay as code blocks until hydrated by
+  [`web/src/lib/mermaid.js`](web/src/lib/mermaid.js) (`securityLevel:
+  'strict'`, `themeCSS` locked via `secure`, bounded size/edges).
+  Every rendered SVG is passed through DOMPurify (SVG-only profile;
+  forbids `<style>`, `<script>`, `<foreignObject>`, `<image>`,
+  `<feImage>`, animation elements) and scrubbed of any non-fragment
+  `url(...)` or unsafe `href` scheme so diagrams cannot execute scripts
+  or trigger outbound fetches.
 
 ### Response headers
 
@@ -284,7 +293,7 @@ Browser  <--SSE / REST-->  Flask (app.py)  <--JSONL stdin/stdout-->  pi --mode r
 | [`web/index.html`](web/index.html) | Vite HTML entry |
 | [`web/vite.config.js`](web/vite.config.js) | Vite config; dev-server proxy for the backend endpoints |
 | [`web/jsconfig.json`](web/jsconfig.json) | JS type-checking config (checkJs) for the frontend |
-| [`web/package.json`](web/package.json) | Frontend dependencies (svelte, vite, marked, dompurify, highlight.js, katex, github-slugger) |
+| [`web/package.json`](web/package.json) | Frontend dependencies (svelte, vite, marked, dompurify, highlight.js, katex, mermaid, github-slugger) |
 | [`gunicorn.conf.py`](gunicorn.conf.py) | Gunicorn config for `make serve` (1 worker, 64 threads, honors `HOST`/`PORT`/`.env` and loopback dual-bind) |
 | [`tests/test_app.py`](tests/test_app.py) | Backend unit and security test suite (mocked `PiProcess`, hermetic workspace) |
 | [`Makefile`](Makefile) | Build/run/test shortcuts (`build`, `run`, `dev`, `serve`, `test`, `check`, `audit`) |

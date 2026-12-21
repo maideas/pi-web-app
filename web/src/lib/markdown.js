@@ -214,6 +214,7 @@ const isSchemeOrNetPath = (s) => {
 let mdImageBase = ''
 let mdRemoteImages = false
 let mdRawToken = ''
+let mdBreaks = false
 // Cache-buster for rewritten /raw/ image URLs (mdImageV): browsers
 // (Chrome's memory cache) may reuse an image without revalidating,
 // even on Cache-Control: no-cache responses — so a file changed on disk
@@ -289,10 +290,18 @@ md.use({
       const match = token.text.match(ALERT_MARKER)
       if (!match) return false // plain blockquote: default rendering
       const kind = match[1].toLowerCase()
-      const body = md.parse(token.text.slice(match[0].length), { async: false })
+      const body = md.parse(token.text.slice(match[0].length), { async: false, breaks: mdBreaks })
       return `<div class="markdown-alert markdown-alert-${kind}">\n<p class="markdown-alert-title">${ALERT_ICONS[kind]}${ALERT_LABELS[kind]}</p>\n${body}</div>\n`
     },
     code({ text, lang }) {
+      const langName = (lang ?? '').trim().split(/\s+/)[0].toLowerCase()
+      if (langName === 'mermaid') {
+        // Rendered asynchronously by hydrateMermaid() (web/src/lib/mermaid.js)
+        // after mount/update; keeping the <pre> inside gives a clean
+        // fallback while streaming, while loading, on parse errors, and
+        // for the Source/Diagram toggle + copy button.
+        return `<div class="md-mermaid" data-mermaid-pending="1"><pre data-lang="mermaid"><button class="code-copy" type="button" title="Copy code" aria-label="Copy code"></button><code class="hljs">${escapeHtml(text)}</code></pre></div>`
+      }
       const language = lang && hljs.getLanguage(lang) ? lang : null
       const html = language
         ? hljs.highlight(text, { language }).value
@@ -378,25 +387,81 @@ function remoteImagePlaceholderNode(url, alt) {
   return a
 }
 
+// Extract leading YAML frontmatter (`---\n...\n---` at byte 0) when
+// requested (file viewer). Only accepted when every non-empty,
+// non-comment line is either a top-level `key: ...` or an indented
+// continuation line (with at least one key), so two horizontal rules
+// around prose are never misclassified. Bounded to 16KB for DoS safety.
+const FM_RE = /^\uFEFF?---[ \t]*\r?\n([\s\S]{1,16384}?)\r?\n---[ \t]*(?:\r?\n|$)/
+const FM_KEY_RE = /^([A-Za-z0-9_.-]+)[ \t]*:[ \t]*(.*)$/
+function extractFrontmatter(src) {
+  const m = src.match(FM_RE)
+  if (!m) return { entries: null, body: src }
+  const entries = []
+  for (const rawLine of m[1].split(/\r?\n/)) {
+    if (!rawLine.trim() || /^[ \t]*#/.test(rawLine)) continue
+    const km = rawLine.match(FM_KEY_RE)
+    if (km) {
+      const val = km[2].trim()
+      entries.push({ key: km[1], scalar: /^[>|][-+]?$/.test(val), lines: val ? [val] : [] })
+    } else if (/^[ \t]+/.test(rawLine) && entries.length) {
+      entries[entries.length - 1].lines.push(rawLine.trim())
+    } else {
+      return { entries: null, body: src }
+    }
+  }
+  if (!entries.length) return { entries: null, body: src }
+  return { entries, body: src.slice(m[0].length) }
+}
+
+// Build a compact <dl class="md-frontmatter"> node via textContent so
+// frontmatter metadata displays cleanly without any raw-HTML surface.
+function buildFrontmatterNode(entries) {
+  const dl = document.createElement('dl')
+  dl.className = 'md-frontmatter'
+  for (const e of entries) {
+    const dt = document.createElement('dt')
+    dt.textContent = e.key
+    const dd = document.createElement('dd')
+    const lines = e.scalar && e.lines.length > 1 ? e.lines.slice(1) : e.lines
+    dd.textContent = lines.join('\n')
+    dl.append(dt, dd)
+  }
+  return dl
+}
+
 // Render markdown to sanitized HTML.
 //   base:         directory relative image/link paths resolve against
 //                 ('' = project root for chat messages)
 //   remoteImages: allow https: images to load automatically (file
 //                 viewer only — see the image renderer)
+//   breaks:       treat single newlines inside paragraphs as <br>
+//                 (chat messages — file viewer keeps standard wrapping)
+//   frontmatter:  parse leading YAML frontmatter into a metadata header
+//                 (file viewer only — avoids misclassifying chat <hr>s)
 //   v:            cache-buster for rewritten /raw/ image URLs (a fresh
 //                 value forces a refetch; default = one per page load)
 //   rawToken:     per-process /raw/<token> secret from the backend —
 //                 while empty, relative images degrade to alt text
-export function renderMarkdown(text, { base = '', remoteImages = false, v = pageV, rawToken = '' } = {}) {
+export function renderMarkdown(
+  text,
+  { base = '', remoteImages = false, breaks = false, frontmatter = false, v = pageV, rawToken = '' } = {},
+) {
   mdImageBase = base
   mdRemoteImages = remoteImages
   mdRawToken = String(rawToken ?? '')
   mdImageV = String(v ?? '')
+  mdBreaks = Boolean(breaks)
   mathSlots = []
   slugger.reset()
   try {
-    const parsed = md.parse(text ?? '', { async: false })
+    const raw = text ?? ''
+    const { entries: fmEntries, body } = frontmatter
+      ? extractFrontmatter(raw)
+      : { entries: null, body: raw }
+    const parsed = md.parse(body, { async: false, breaks: mdBreaks })
     const frag = DOMPurify.sanitize(parsed, { ...MD_SANITIZE, RETURN_DOM_FRAGMENT: true })
+    if (fmEntries) frag.prepend(buildFrontmatterNode(fmEntries))
     const rawPrefix = mdRawToken ? `/raw/${mdRawToken}/` : ''
     // Swap the math placeholders for their pre-sanitized KaTeX DOM
     // (rendered above with KATEX_SANITIZE — see mathSlots). A forged
@@ -461,6 +526,7 @@ export function renderMarkdown(text, { base = '', remoteImages = false, v = page
     mdRemoteImages = false
     mdRawToken = ''
     mdImageV = ''
+    mdBreaks = false
     mathSlots = []
   }
 }

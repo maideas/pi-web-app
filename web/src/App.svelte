@@ -6,6 +6,7 @@
   import { highlight } from './lib/syntax.js'
   import { diffBody, renderDiff, marksForDiff, countDiffBlocks } from './lib/diff.js'
   import { renderMarkdown } from './lib/markdown.js'
+  import { hydrateMermaid } from './lib/mermaid.js'
 
   // Theme (persisted). 'cream' is a light-theme variant applied via
   // data-contrast while data-theme stays "light" — so the markdown
@@ -955,12 +956,27 @@
   // `base`: directory that relative links resolve against — '' (project
   // root) for chat messages, the file's own directory for the viewer.
   function onMdClick(e, base = '') {
+    // Source/Diagram toggle button on rendered mermaid blocks
+    const mmdToggle = e.target.closest('.mermaid-toggle')
+    if (mmdToggle) {
+      e.preventDefault()
+      const block = mmdToggle.closest('.md-mermaid')
+      if (block) {
+        const show = block.classList.toggle('show-source')
+        mmdToggle.textContent = show ? 'Diagram' : 'Source'
+      }
+      return
+    }
     // Copy button injected into rendered code blocks (chat + md viewer);
     // handled here via delegation because the blocks come from {@html}.
+    // Mermaid blocks keep their <pre> hidden while showing the SVG, so
+    // read textContent (innerText is empty on display:none elements).
     const copyBtn = e.target.closest('.code-copy')
     if (copyBtn) {
       e.preventDefault()
-      copyText(copyBtn.parentElement?.querySelector('code')?.innerText ?? '', copyBtn)
+      const mmd = copyBtn.closest('.md-mermaid')
+      const code = (mmd ?? copyBtn.parentElement)?.querySelector('code')
+      copyText((mmd ? code?.textContent : code?.innerText) ?? '', copyBtn)
       return
     }
     const a = e.target.closest('a')
@@ -977,8 +993,10 @@
         e.preventDefault()
         return // block unsafe schemes like javascript:, data:, etc.
       }
-      a.target = '_blank'
-      a.rel = 'noopener noreferrer'
+      // setAttribute works on both HTMLAnchorElement and SVG <a> (whose
+      // .target property is a read-only SVGAnimatedString).
+      a.setAttribute('target', '_blank')
+      a.setAttribute('rel', 'noopener noreferrer')
       return
     }
     e.preventDefault()
@@ -1245,6 +1263,59 @@
   // entry.mdHtml at most every MD_RENDER_MS. The final text is rendered
   // synchronously on message_end (and once at load), so the debounce only
   // affects the interim streaming view.
+  // Shared chat markdown helper: chat treats single newlines as <br>
+  // (agents frequently emit line-broken items without blank lines); the
+  // file viewer keeps standard CommonMark wrapping for hard-wrapped files.
+  const renderChatMd = (text) => renderMarkdown(text, { rawToken, breaks: true })
+
+  // Rendered HTML for the markdown file viewer (cached via $derived so
+  // unrelated reactive updates don't re-parse large files or re-trigger
+  // Mermaid hydration).
+  const viewerMdHtml = $derived(
+    selectedFile && selectedFile.text !== null && isMarkdown(selectedFile.path) && !plainView
+      ? renderMarkdown(selectedFile.text, {
+          base: selectedFile.path.split('/').slice(0, -1).join('/'),
+          remoteImages: true,
+          frontmatter: true,
+          v: selectedFile.v,
+          rawToken,
+        })
+      : '',
+  )
+
+  // Svelte action for .md containers (chat messages and the markdown
+  // file viewer): hydrates ```mermaid blocks asynchronously via the
+  // lazy-loaded mermaid helper whenever the HTML, theme, or streaming
+  // state changes. Returns immediately (no DOM query, no mermaid
+  // import) when the HTML contains no mermaid fences.
+  function mermaidBlocks(node, params) {
+    let timer = null
+    function run(p) {
+      clearTimeout(timer)
+      timer = null
+      if (!p?.html?.includes('md-mermaid')) return
+      if (p.streaming) {
+        // Hydrate already-cached diagrams synchronously (no flicker on
+        // stream deltas); debounce uncached ones so half-typed fences
+        // don't re-parse on every 100ms tick.
+        hydrateMermaid(node, { theme: p.theme, showErrors: false, cacheOnly: true })
+        timer = setTimeout(() => {
+          timer = null
+          hydrateMermaid(node, { theme: p.theme, showErrors: false })
+        }, 450)
+      } else {
+        hydrateMermaid(node, { theme: p.theme, showErrors: true })
+      }
+    }
+    run(params)
+    return {
+      update: run,
+      destroy() {
+        clearTimeout(timer)
+      },
+    }
+  }
+
   const MD_RENDER_MS = 100
   let mdRenderTimer = null
   let mdRenderEntry = null
@@ -1256,7 +1327,7 @@
       const e = mdRenderEntry
       mdRenderEntry = null
       if (e) {
-        e.mdHtml = renderMarkdown(e.text, { rawToken })
+        e.mdHtml = renderChatMd(e.text)
         scrollToBottom()
       }
     }, MD_RENDER_MS)
@@ -1268,7 +1339,7 @@
     clearTimeout(mdRenderTimer)
     mdRenderTimer = null
     mdRenderEntry = null
-    entry.mdHtml = renderMarkdown(entry.text, { rawToken })
+    entry.mdHtml = renderChatMd(entry.text)
   }
 
   // Message navigator: the dots in the gap between chat and file panes.
@@ -2058,7 +2129,7 @@
               entries.pop()
             }
           } else if (text || thinking) {
-            entries.push({ role: 'assistant', text, thinking, mdHtml: renderMarkdown(text, { rawToken }) })
+            entries.push({ role: 'assistant', text, thinking, mdHtml: renderChatMd(text) })
           }
           // Live token/cost update once per completed assistant message.
           refreshStatsDebounced()
@@ -2528,7 +2599,7 @@
     const data = await apiPost('/prompt', body)
     if (!data.success) {
       const text = `⚠️ ${data.error ?? 'prompt rejected'}`
-      entries.push({ role: 'assistant', text, mdHtml: renderMarkdown(text, { rawToken }) })
+      entries.push({ role: 'assistant', text, mdHtml: renderChatMd(text) })
     }
   }
 
@@ -2614,7 +2685,7 @@
         for (const c of m.content ?? []) {
           if (c.type === 'toolCall' && c.id) argsByCallId.set(c.id, c.arguments ?? {})
         }
-        if (text || thinking) entries.push({ role: 'assistant', text, thinking, mdHtml: renderMarkdown(text, { rawToken }) })
+        if (text || thinking) entries.push({ role: 'assistant', text, thinking, mdHtml: renderChatMd(text) })
       } else if (m.role === 'toolResult') {
         entries.push({
           role: 'tool',
@@ -3014,7 +3085,7 @@
         {/if}
         {#if entry.text || !entry.thinking}
           <div class="msgrow assistant">
-            <div class="msg assistant md">
+            <div class="msg assistant md" use:mermaidBlocks={{ html: entry.mdHtml, theme, streaming: streaming && hiddenCount + k === entries.length - 1 }}>
               {@html entry.mdHtml}
             </div>
             <div class="copycol">
@@ -3279,7 +3350,11 @@
           {:else if selectedFile.text !== null && isMarkdown(selectedFile.path) && !plainView}
             <!-- svelte-ignore a11y_click_events_have_key_events -->
             <!-- svelte-ignore a11y_no_static_element_interactions -->
-            <div class="filecontent md" onclick={(e) => onMdClick(e, selectedFile.path.split('/').slice(0, -1).join('/'))}>{@html renderMarkdown(selectedFile.text, { base: selectedFile.path.split('/').slice(0, -1).join('/'), remoteImages: true, v: selectedFile.v, rawToken })}</div>
+            <div
+              class="filecontent md"
+              use:mermaidBlocks={{ html: viewerMdHtml, theme, streaming: false }}
+              onclick={(e) => onMdClick(e, selectedFile.path.split('/').slice(0, -1).join('/'))}
+            >{@html viewerMdHtml}</div>
           {:else if selectedFile.text !== null && isHtml(selectedFile.path) && !plainView}
             <div class="filecontent html">
               {#if rawToken}

@@ -36,7 +36,10 @@ component state:
 - [`diff.js`](src/lib/diff.js) — unified-diff parsing and the in-file
   diff view + overview ruler marks
 - [`markdown.js`](src/lib/markdown.js) — the shared chat/viewer markdown
-  pipeline (marked renderers, KaTeX LaTeX math, DOMPurify deny-lists,
-  image policy, `renderMarkdown`); security-sensitive — see the
-  "Browser facts" section of [AGENTS.md](../AGENTS.md) before touching
-  its sanitizer configuration
+  pipeline (marked renderers, KaTeX LaTeX math, YAML frontmatter,
+  DOMPurify deny-lists, image policy, `renderMarkdown`);
+  security-sensitive — see the "Browser facts" section of
+  [AGENTS.md](../AGENTS.md) before touching its sanitizer configuration
+- [`mermaid.js`](src/lib/mermaid.js) — lazy-loaded, theme-aware,
+  SVG-sanitized Mermaid diagram hydrator (`hydrateMermaid`,
+  `renderMermaidSvg`) shared by chat messages and the markdown viewer

@@ -18,6 +18,7 @@
     "github-slugger": "^2.0.0",
     "highlight.js": "^11.11.1",
     "katex": "^0.18.11",
-    "marked": "^18.0.7"
+    "marked": "^18.0.7",
+    "mermaid": "^13.0.0"
   }
 }

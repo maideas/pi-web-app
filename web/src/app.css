@@ -1103,9 +1103,141 @@ aside {
   border-bottom: 1px solid var(--input-border); /* more visible than --border */
 }
 
+/* Honor GFM column alignment (:---: / ---:); marked emits align attrs */
+.md th[align='center'],
+.md td[align='center'] {
+  text-align: center;
+}
+
+.md th[align='right'],
+.md td[align='right'] {
+  text-align: right;
+}
+
 .md thead th {
   font-weight: 600;
   border-bottom: 2px solid var(--input-border); /* header rule slightly thicker */
+}
+
+/* YAML frontmatter header (file viewer only, built via DOM in
+   renderMarkdown): compact muted key/value grid at the top of the file */
+.md .md-frontmatter {
+  display: grid;
+  grid-template-columns: auto 1fr;
+  gap: 0.25em 1em;
+  margin: 0 0 1.25em;
+  padding: 0.65em 0.9em;
+  border: 1px solid var(--border);
+  border-radius: 6px;
+  background: var(--panel-alt);
+  font-size: 0.85em;
+  line-height: 1.45;
+}
+
+.md .md-frontmatter dt {
+  color: var(--muted);
+  font-weight: 600;
+  font-family: ui-monospace, monospace;
+}
+
+.md .md-frontmatter dd {
+  margin: 0;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+
+/* Mermaid diagrams (```mermaid fences, hydrated lazily by mermaid.js):
+   keep the source <pre> hidden while rendered, with a hover toolbar to
+   toggle Source/Diagram or copy the source. */
+.md .md-mermaid {
+  position: relative;
+  margin: 1em 0;
+}
+
+.md .md-mermaid > pre {
+  margin: 0;
+}
+
+.md .md-mermaid.rendered > pre {
+  display: none;
+}
+
+.md .md-mermaid.rendered.show-source > pre {
+  display: block;
+}
+
+.md .md-mermaid.rendered.show-source > pre > .code-copy {
+  display: none; /* avoid colliding with .md-mermaid-bar's copy button */
+}
+
+.md .md-mermaid.rendered.show-source > .md-mermaid-svg {
+  display: none;
+}
+
+.md .md-mermaid-svg {
+  overflow-x: auto;
+  padding: 0.9rem 1rem;
+  border: 1px solid var(--border);
+  border-radius: 6px;
+  background: var(--panel-alt);
+  text-align: center;
+}
+
+.md .md-mermaid-svg svg {
+  height: auto;
+  display: inline-block;
+  vertical-align: middle;
+}
+
+.md .md-mermaid-bar {
+  position: absolute;
+  top: 0.35rem;
+  right: 0.35rem;
+  display: flex;
+  align-items: center;
+  gap: 0.25rem;
+  opacity: 0;
+  transition: opacity 0.15s ease;
+  z-index: 2;
+}
+
+.md .md-mermaid:hover > .md-mermaid-bar,
+.md .md-mermaid-bar:focus-within {
+  opacity: 1;
+}
+
+@media (hover: none) {
+  .md .md-mermaid-bar {
+    opacity: 0.85;
+  }
+}
+
+.md .md-mermaid-bar .code-copy {
+  position: static;
+  opacity: 1;
+}
+
+.md .mermaid-toggle {
+  padding: 0.15rem 0.45rem;
+  font-size: 0.75rem;
+  line-height: 1.3;
+  font-family: system-ui, sans-serif;
+  color: var(--muted);
+  background: var(--panel);
+  border: 1px solid var(--border);
+  border-radius: 5px;
+  cursor: pointer;
+}
+
+.md .mermaid-toggle:hover {
+  color: var(--fg);
+  border-color: var(--input-border);
+}
+
+.md .md-mermaid-err {
+  margin-top: 0.35rem;
+  font-size: 0.8em;
+  color: var(--err);
 }
 
 /* KaTeX display math (chat and file viewer share this): give long

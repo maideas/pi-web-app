@@ -93,6 +93,15 @@ frontend notes.
   output inline into the markdown string breaks superscript/limit
   layout, and dropping the pre-sanitize pass opens the exfiltration
   surface above.
+- Mermaid diagrams (` ```mermaid `) render asynchronously via
+  [web/src/lib/mermaid.js](web/src/lib/mermaid.js) (dynamic
+  `import('mermaid')` so pages without diagrams never load it),
+  serialized through a promise queue because `mermaid.initialize()`
+  mutates a module singleton. Keep `securityLevel: 'strict'`, `themeCSS`
+  in `secure`, and the SVG sanitizer + non-local `url(...)` / `href`
+  scrubbing intact. Also note: SVG `<a>` elements have a read-only
+  `SVGAnimatedString` `.target` property, so `onMdClick` must use
+  `setAttribute('target', ...)` rather than `a.target = ...`.
 
 ## pi RPC facts learned the hard way
 
