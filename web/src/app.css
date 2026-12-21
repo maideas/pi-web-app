@@ -1174,6 +1174,12 @@ aside {
   display: none;
 }
 
+.md .md-mermaid.show-source .mermaid-zoom-out,
+.md .md-mermaid.show-source .mermaid-zoom-reset,
+.md .md-mermaid.show-source .mermaid-zoom-in {
+  display: none;
+}
+
 .md .md-mermaid-svg {
   overflow-x: auto;
   padding: 0.9rem 1rem;
@@ -1217,7 +1223,7 @@ aside {
   opacity: 1;
 }
 
-.md .mermaid-toggle {
+.md .mermaid-btn {
   padding: 0.15rem 0.45rem;
   font-size: 0.75rem;
   line-height: 1.3;
@@ -1229,9 +1235,15 @@ aside {
   cursor: pointer;
 }
 
-.md .mermaid-toggle:hover {
+.md .mermaid-btn:hover {
   color: var(--fg);
   border-color: var(--input-border);
+}
+
+.md .mermaid-zoom-out,
+.md .mermaid-zoom-in {
+  padding: 0.15rem 0.35rem;
+  min-width: 1.4rem;
 }
 
 .md .md-mermaid-err {

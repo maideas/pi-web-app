@@ -6,7 +6,7 @@
   import { highlight } from './lib/syntax.js'
   import { diffBody, renderDiff, marksForDiff, countDiffBlocks } from './lib/diff.js'
   import { renderMarkdown } from './lib/markdown.js'
-  import { hydrateMermaid } from './lib/mermaid.js'
+  import { hydrateMermaid, applyMermaidZoom, stepMermaidZoom } from './lib/mermaid.js'
 
   // Theme (persisted). 'cream' is a light-theme variant applied via
   // data-contrast while data-theme stays "light" — so the markdown
@@ -960,7 +960,26 @@
   // `base`: directory that relative links resolve against — '' (project
   // root) for chat messages, the file's own directory for the viewer.
   function onMdClick(e, base = '') {
-    // Source/Diagram toggle button on rendered mermaid blocks
+    // Mermaid toolbar controls (zoom out/in, Fit/reset, Source/Diagram)
+    const mmdZoomOut = e.target.closest('.mermaid-zoom-out')
+    if (mmdZoomOut) {
+      e.preventDefault()
+      stepMermaidZoom(mmdZoomOut.closest('.md-mermaid'), -1)
+      return
+    }
+    const mmdZoomIn = e.target.closest('.mermaid-zoom-in')
+    if (mmdZoomIn) {
+      e.preventDefault()
+      stepMermaidZoom(mmdZoomIn.closest('.md-mermaid'), 1)
+      return
+    }
+    const mmdZoomReset = e.target.closest('.mermaid-zoom-reset')
+    if (mmdZoomReset) {
+      e.preventDefault()
+      const block = mmdZoomReset.closest('.md-mermaid')
+      if (block) applyMermaidZoom(block, block.dataset.mermaidZoom === 'auto' ? 'fit' : 'auto')
+      return
+    }
     const mmdToggle = e.target.closest('.mermaid-toggle')
     if (mmdToggle) {
       e.preventDefault()
