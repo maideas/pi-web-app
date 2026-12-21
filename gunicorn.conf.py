@@ -32,9 +32,23 @@ def _lan_ip() -> str:
         s.close()
 
 
+def _validated_port(raw) -> int:
+    """PORT must be a usable TCP port: a typo in .env or the environment
+    must fail loudly with a clear message instead of a confusing bind
+    error (app.py performs the same check — it also names the registry
+    file there)."""
+    try:
+        port = int(raw)
+    except (TypeError, ValueError):
+        raise SystemExit(f"invalid PORT {raw!r}: must be an integer between 1 and 65535")
+    if not 1 <= port <= 65535:
+        raise SystemExit(f"invalid PORT {port}: must be an integer between 1 and 65535")
+    return port
+
+
 def resolve_binds(host: str | None = None, port: int | str | None = None) -> list[str]:
     """Return gunicorn bind specs matching app.py's HOST/PORT rules."""
-    resolved_port = int(os.environ.get("PORT", "5000") if port is None else port)
+    resolved_port = _validated_port(os.environ.get("PORT", "5000") if port is None else port)
     resolved_host = (os.environ.get("HOST") if host is None else host) or _lan_ip()
     if resolved_host in _SINGLE_BIND_HOSTS:
         return [f"{resolved_host}:{resolved_port}"]

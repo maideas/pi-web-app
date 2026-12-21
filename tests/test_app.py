@@ -436,6 +436,286 @@ class TestConcurrencyAndResources(BaseAppTest):
         self.assertEqual(web_app.current["project"]["id"], "proj0001")
 
 
+class TestProjectModelDefault(BaseAppTest):
+    """Project-level default model/effort (lastModel/lastThinking).
+
+    Selecting a model or effort in a chat records it as the project's
+    default for fresh sessions; projects without a recorded selection
+    fall back to pi's global settings default.
+    """
+
+    def _registry_entries(self):
+        return json.loads(self.registry_path.read_text())
+
+    def test_set_model_persists_project_default(self):
+        with self.client.post(
+            "/set_model",
+            json={"provider": "openrouter", "modelId": "z-ai/glm-5.3"},
+            headers=XHR_HEADERS,
+        ) as r:
+            self.assertEqual(r.status_code, 200)
+            self.assertTrue(r.get_json()["success"])
+        expected = {"provider": "openrouter", "id": "z-ai/glm-5.3"}
+        self.assertEqual(self._registry_entries()[0]["lastModel"], expected)
+        self.assertEqual(web_app.current["project"]["lastModel"], expected)
+
+    def test_set_model_failure_not_persisted(self):
+        with mock.patch.object(
+            self.fake_pi,
+            "rpc_request",
+            return_value={"success": False, "error": "Model not found: x/y"},
+        ), self.client.post(
+            "/set_model", json={"provider": "x", "modelId": "y"}, headers=XHR_HEADERS
+        ) as r:
+            self.assertFalse(r.get_json()["success"])
+        self.assertNotIn("lastModel", self._registry_entries()[0])
+
+    def test_set_thinking_persists_project_default(self):
+        with self.client.post(
+            "/set_thinking", json={"level": "high"}, headers=XHR_HEADERS
+        ) as r:
+            self.assertTrue(r.get_json()["success"])
+        self.assertEqual(self._registry_entries()[0]["lastThinking"], "high")
+        with mock.patch.object(
+            self.fake_pi,
+            "rpc_request",
+            return_value={"success": False, "error": "unsupported"},
+        ):
+            self.client.post("/set_thinking", json={"level": "low"}, headers=XHR_HEADERS)
+        self.assertEqual(self._registry_entries()[0]["lastThinking"], "high")
+
+    def test_new_session_applies_recorded_default(self):
+        entry = dict(self.project_entry)
+        entry["lastModel"] = {"provider": "openrouter", "id": "z-ai/glm-5.3"}
+        entry["lastThinking"] = "high"
+        self.registry_path.write_text(json.dumps([entry]))
+        web_app.current["project"] = entry
+
+        with self.client.post("/new_session", json={}, headers=XHR_HEADERS) as r:
+            self.assertTrue(r.get_json()["success"])
+
+        types = [c["type"] for c in self.fake_pi.rpc_calls]
+        self.assertIn("new_session", types)
+        self.assertIn("set_model", types)
+        # Model first, then the effort level (levels are model-dependent).
+        self.assertLess(types.index("set_model"), types.index("set_thinking_level"))
+        model_call = next(c for c in self.fake_pi.rpc_calls if c["type"] == "set_model")
+        self.assertEqual(model_call["provider"], "openrouter")
+        self.assertEqual(model_call["modelId"], "z-ai/glm-5.3")
+        level_call = next(c for c in self.fake_pi.rpc_calls if c["type"] == "set_thinking_level")
+        self.assertEqual(level_call["level"], "high")
+
+    def test_new_session_without_default_sends_no_extra_rpc(self):
+        with self.client.post("/new_session", json={}, headers=XHR_HEADERS) as r:
+            self.assertTrue(r.get_json()["success"])
+        self.assertEqual([c["type"] for c in self.fake_pi.rpc_calls], ["new_session"])
+
+    def test_new_session_cancelled_skips_default_and_lastSession(self):
+        entry = dict(self.project_entry)
+        entry["lastSession"] = str(self.session_file)
+        entry["lastModel"] = {"provider": "x", "id": "y"}
+        self.registry_path.write_text(json.dumps([entry]))
+        web_app.current["project"] = entry
+
+        def rpc(cmd, timeout=30.0):
+            self.fake_pi.rpc_calls.append(cmd)
+            if cmd["type"] == "new_session":
+                return {"success": True, "data": {"cancelled": True}}
+            return {"success": True, "data": {}}
+
+        with (
+            mock.patch.object(self.fake_pi, "rpc_request", side_effect=rpc),
+            self.client.post("/new_session", json={}, headers=XHR_HEADERS) as r,
+        ):
+            self.assertTrue(r.get_json()["success"])
+        self.assertEqual([c["type"] for c in self.fake_pi.rpc_calls], ["new_session"])
+        # The session was not replaced, so lastSession must survive.
+        self.assertEqual(self._registry_entries()[0].get("lastSession"), str(self.session_file))
+
+    def test_apply_project_model_tolerates_unavailable_model(self):
+        p = FakePiProcess(str(self.project_dir))
+
+        def rpc(cmd, timeout=30.0):
+            p.rpc_calls.append(cmd)
+            if cmd["type"] == "set_model":
+                return {"success": False, "error": "Model not found: x/y"}
+            return {"success": True, "data": {}}
+
+        with mock.patch.object(p, "rpc_request", side_effect=rpc):
+            web_app.apply_project_model(
+                p, {"lastModel": {"provider": "x", "id": "y"}, "lastThinking": "high"}
+            )
+        # The model is gone, but the effort level is still applied.
+        self.assertEqual([c["type"] for c in p.rpc_calls], ["set_model", "set_thinking_level"])
+
+    def test_apply_project_model_ignores_malformed_entries(self):
+        p = FakePiProcess(str(self.project_dir))
+        web_app.apply_project_model(p, {"lastModel": "not-a-dict", "lastThinking": 5})
+        self.assertEqual(p.rpc_calls, [])
+
+
+class TestSessionDeletion(BaseAppTest):
+    """Session file deletion: path validation and the busy-agent guard."""
+
+    def _delete(self, paths):
+        return self.client.post("/delete_sessions", json={"paths": paths}, headers=XHR_HEADERS)
+
+    def _rpc_state(self, extra):
+        def rpc(cmd, timeout=30.0):
+            self.fake_pi.rpc_calls.append(cmd)
+            if cmd.get("type") == "get_state":
+                data = {"sessionFile": str(self.session_file)}
+                data.update(extra)
+                return {"success": True, "data": data}
+            return {"success": True, "data": {}}
+
+        return mock.patch.object(self.fake_pi, "rpc_request", side_effect=rpc)
+
+    def test_deletes_non_active_sessions(self):
+        other = self.session_dir / "s2.jsonl"
+        other.write_text('{"type":"session"}\n')
+        with self._delete([str(other)]) as r:
+            body = r.get_json()
+        self.assertTrue(body["success"])
+        self.assertEqual(body["deleted"], [str(other)])
+        self.assertFalse(other.exists())
+        self.assertTrue(self.session_file.exists())
+
+    def test_busy_agent_blocks_only_the_active_session(self):
+        other = self.session_dir / "s2.jsonl"
+        other.write_text('{"type":"session"}\n')
+        with (
+            self._rpc_state({"isStreaming": True}),
+            self._delete([str(self.session_file), str(other)]) as r,
+        ):
+            body = r.get_json()
+        self.assertFalse(body["success"])
+        # The idle session is still deleted; the active one is refused.
+        self.assertEqual(body["deleted"], [str(other)])
+        self.assertEqual(len(body["errors"]), 1)
+        self.assertEqual(body["errors"][0]["path"], str(self.session_file))
+        self.assertIn("agent is running", body["errors"][0]["error"])
+        self.assertTrue(self.session_file.exists())
+        self.assertFalse(other.exists())
+
+    def test_idle_agent_allows_active_session_delete(self):
+        with (
+            self._rpc_state({"isStreaming": False}),
+            self._delete([str(self.session_file)]) as r,
+        ):
+            body = r.get_json()
+        self.assertTrue(body["success"])
+        self.assertEqual(body["deleted"], [str(self.session_file)])
+        self.assertFalse(self.session_file.exists())
+
+    def test_compacting_agent_also_blocks(self):
+        with (
+            self._rpc_state({"isCompacting": True}),
+            self._delete([str(self.session_file)]) as r,
+        ):
+            body = r.get_json()
+        self.assertFalse(body["success"])
+        self.assertTrue(self.session_file.exists())
+
+
+class TestSessionNameResolution(BaseAppTest):
+    """_session_name: tail-first scan for the last session_info entry."""
+
+    FILLER_LINE = "x" * 100 + "\n"  # 700 lines ≈ 70 KB > the 64 KB tail window
+
+    def _write(self, content):
+        f = self.session_dir / "big.jsonl"
+        f.write_text(content)
+        st = f.stat()
+        return f, st.st_mtime, st.st_size
+
+    def test_last_session_info_found_in_tail(self):
+        head = '{"type":"session_info","name":"old"}\n'
+        tail = '{"type":"session_info","name":"new"}\n'
+        f, mtime, size = self._write(head + self.FILLER_LINE * 700 + tail)
+        self.assertEqual(web_app._session_name(f, mtime, size), "new")
+
+    def test_falls_back_to_full_scan_when_tail_has_no_info(self):
+        head = '{"type":"session_info","name":"early"}\n'
+        f, mtime, size = self._write(head + self.FILLER_LINE * 700)
+        self.assertEqual(web_app._session_name(f, mtime, size), "early")
+
+    def test_cleared_name_survives_tail_scan(self):
+        # An explicitly cleared name (empty string) is the last entry:
+        # it must be returned as-is, not trigger a full-scan fallback that
+        # would resurrect the previous name.
+        head = '{"type":"session_info","name":"old"}\n'
+        tail = '{"type":"session_info","name":""}\n'
+        f, mtime, size = self._write(head + self.FILLER_LINE * 700 + tail)
+        self.assertEqual(web_app._session_name(f, mtime, size), "")
+
+    def test_small_file_scanned_normally(self):
+        f = self.session_dir / "small.jsonl"
+        f.write_text('{"type":"session"}\n{"type":"session_info","name":"tiny"}\n')
+        st = f.stat()
+        self.assertEqual(web_app._session_name(f, st.st_mtime, st.st_size), "tiny")
+
+    def test_no_session_info_yields_none(self):
+        f, mtime, size = self._write(self.FILLER_LINE * 700)
+        self.assertIsNone(web_app._session_name(f, mtime, size))
+
+
+class TestSessionsListing(BaseAppTest):
+    def test_skips_session_files_that_vanish_mid_listing(self):
+        other = self.session_dir / "s2.jsonl"
+        other.write_text('{"type":"session"}\n')
+        real_stat = Path.stat
+
+        def flaky_stat(p, *args, **kwargs):
+            if p.name == "s2.jsonl":
+                raise OSError("vanished")
+            return real_stat(p, *args, **kwargs)
+
+        with (
+            mock.patch.object(Path, "stat", flaky_stat),
+            self.client.get("/sessions") as r,
+        ):
+            paths = [s["path"] for s in r.get_json()["sessions"]]
+        self.assertIn(str(self.session_file), paths)
+        self.assertNotIn(str(other), paths)
+
+
+class TestLastFile(BaseAppTest):
+    """lastFile persistence: validated and stored project-relative."""
+
+    def _post(self, path):
+        return self.client.post(
+            "/api/projects/proj0001/last-file", json={"path": path}, headers=XHR_HEADERS
+        )
+
+    def _entry(self):
+        return json.loads(self.registry_path.read_text())[0]
+
+    def test_stores_normalized_relative_path(self):
+        with self._post("docs/../README.md") as r:
+            self.assertTrue(r.get_json()["success"])
+        self.assertEqual(self._entry()["lastFile"], "README.md")
+
+    def test_absolute_path_is_rerooted(self):
+        with self._post("/src/app.js") as r:
+            self.assertTrue(r.get_json()["success"])
+        self.assertEqual(self._entry()["lastFile"], "src/app.js")
+
+    def test_rejects_escape_root_and_symlink(self):
+        link = self.project_dir / "link.md"
+        link.symlink_to(self.outside_file)
+        self.assertEqual(self._post("../../outside/secret.txt").status_code, 403)
+        self.assertEqual(self._post("").status_code, 400)
+        self.assertEqual(self._post("link.md").status_code, 403)
+        self.assertIsNone(self._entry().get("lastFile"))
+
+    def test_unknown_project_404(self):
+        r = self.client.post(
+            "/api/projects/nope/last-file", json={"path": "x"}, headers=XHR_HEADERS
+        )
+        self.assertEqual(r.status_code, 404)
+
+
 class TestProjectListing(BaseAppTest):
     def test_projects_sorted_by_name_case_insensitive(self):
         entries = [
@@ -520,6 +800,27 @@ class TestAutoName(BaseAppTest):
         self.assertEqual(r.get_json(), {"success": True, "name": "Check Tests", "previous": None})
 
 
+class TestPortValidation(unittest.TestCase):
+    """PORT is validated at startup in both app.py and gunicorn.conf.py."""
+
+    def test_default_port(self):
+        with mock.patch.dict(os.environ):
+            os.environ.pop("PORT", None)
+            self.assertEqual(web_app._config_port(), 5000)
+
+    def test_valid_port(self):
+        with mock.patch.dict(os.environ, {"PORT": "5001"}):
+            self.assertEqual(web_app._config_port(), 5001)
+
+    def test_garbage_port_exits_loudly(self):
+        for bad in ("5000x", "", "-1", "0", "65536", "1.5"):
+            with (
+                mock.patch.dict(os.environ, {"PORT": bad}),
+                self.assertRaises(SystemExit),
+            ):
+                web_app._config_port()
+
+
 class TestGunicornConfig(unittest.TestCase):
     def test_resolve_binds(self):
         spec = importlib.util.spec_from_file_location("gunicorn_conf", Path(web_app.APP_ROOT) / "gunicorn.conf.py")
@@ -533,6 +834,21 @@ class TestGunicornConfig(unittest.TestCase):
             mod.resolve_binds("192.168.1.50", 5002),
             ["192.168.1.50:5002", "127.0.0.1:5002"],
         )
+
+    def test_resolve_binds_rejects_bad_port(self):
+        spec = importlib.util.spec_from_file_location("gunicorn_conf_ports", Path(web_app.APP_ROOT) / "gunicorn.conf.py")
+        mod = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(mod)
+
+        with self.assertRaises(SystemExit):
+            mod.resolve_binds("127.0.0.1", "50x00")
+        with self.assertRaises(SystemExit):
+            mod.resolve_binds("127.0.0.1", 0)
+        with (
+            mock.patch.dict(os.environ, {"PORT": "garbage"}),
+            self.assertRaises(SystemExit),
+        ):
+            mod.resolve_binds("127.0.0.1")
 
 
 if __name__ == "__main__":

@@ -84,7 +84,7 @@ environment variables take precedence):
 | Variable | Default | Purpose |
 |---|---|---|
 | `HOST` | primary LAN IP + loopback | `127.0.0.1` restricts to loopback, `0.0.0.0` opens all interfaces (dangerous — see [security](#security)) |
-| `PORT` | `5000` | Also selects the per-instance registry file (`projects-<port>.json`) |
+| `PORT` | `5000` | Also selects the per-instance registry file (`projects-<port>.json`); validated at startup (integer 1–65535) |
 | `PI_WEB_WORKSPACE` | parent of the app dir | Confines projects and the file browser to this directory |
 | `PI_WEB_TRUSTED_HOSTS` | — | Extra accepted Host headers, comma-separated (leading dot matches subdomains) |
 
@@ -117,7 +117,12 @@ its own registry, pi subprocess, and sessions.
 - **Steerable:** the input stays usable while the agent works — send to
   queue a steering message, or abort
 - Image and text-file attachments
-- Model and thinking-level selectors, live token/cost/context stats
+- Model and thinking-level selectors, live token/cost/context stats;
+  the model and effort level last selected in a project become that
+  project's default for new chats (recorded in the registry), while
+  pi's global settings default stays the fallback for projects
+  without a recorded selection. Resumed sessions keep the model they
+  were started with
 
 ### Projects and sessions
 
@@ -353,7 +358,7 @@ Two things to know:
 | `/abort` | POST | Abort the current run |
 | `/bash` | POST | Run a shell command in the project cwd; async — returns the command id, streamed output arrives as `bash_execution_update` SSE events, the result as a synthetic `bash_execution_end` event |
 | `/abort_bash` | POST | Abort running `/bash` commands (pi cancels all of them) |
-| `/new_session` | POST | Start a new session |
+| `/new_session` | POST | Start a new session (begun on the project's default model/effort when one is recorded) |
 | `/messages` | GET | Current session message history |
 | `/state` | GET | Agent state (model, thinking level, session file, ...) |
 | `/stats` | GET | Session stats (tokens, cost, context usage, tool calls) |
@@ -363,9 +368,9 @@ Two things to know:
 | Endpoint | Method | Purpose |
 |---|---|---|
 | `/models` | GET | Available models |
-| `/set_model` | POST | Switch model (`provider`, `modelId`) |
+| `/set_model` | POST | Switch model (`provider`, `modelId`); on success recorded as the project's default for new sessions |
 | `/thinking_levels` | GET | Available thinking levels |
-| `/set_thinking` | POST | Set thinking level |
+| `/set_thinking` | POST | Set thinking level; on success recorded as the project's default for new sessions |
 
 ### Sessions and slash commands
 
@@ -376,7 +381,7 @@ Two things to know:
 | `/commands` | GET | Slash commands invocable via prompt (pi `get_commands`) |
 | `/compact` | POST | Compact context; optional `customInstructions` |
 | `/set_session_name` | POST | Set session display name |
-| `/delete_sessions` | POST | Delete session files from disk (paths confined to the session dir; deleting the active session is allowed) |
+| `/delete_sessions` | POST | Delete session files from disk (paths confined to the session dir; deleting the active session is allowed unless the agent is streaming/compacting into it) |
 | `/api/auto_name` | POST | Name the session from its content via a one-shot pi call (no-op if already named or too little content; `force: true` regenerates) |
 | `/export_html` | POST | Export session to an HTML file |
 | `/ui-response` | POST | Relay extension UI dialog responses to pi (dialogs only; fire-and-forget requests like `notify` get no response) |
@@ -390,7 +395,7 @@ Two things to know:
 | `/api/projects` | POST | Register an existing directory or create a new one (`path`, optional `gitInit`), or clone a repo into the workspace (`gitUrl`, optional `folder`; the folder defaults to the repo name from the URL); the project name is the leaf directory name; paths must lie inside the workspace (403 otherwise) |
 | `/api/projects/<id>/open` | POST | Switch the active project: respawn pi with the project dir as cwd (403 if the project is outside the workspace) |
 | `/api/projects/<id>/detach` | POST | Remove a project from the registry (directory stays on disk; detaching the current project is allowed — pi keeps running there, the UI enters a "no project" state and other tabs get `project_detached`) |
-| `/api/projects/<id>/last-file` | POST | Remember the project's open viewer file (`lastFile`) |
+| `/api/projects/<id>/last-file` | POST | Remember the project's open viewer file (`lastFile`, validated against the project root, stored project-relative) |
 
 ### File browser and static hosting
 

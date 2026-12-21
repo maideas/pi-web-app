@@ -136,6 +136,10 @@
 
   async function deleteSession(s) {
     sessionMenuFor = null
+    if (s.current && streaming) {
+      entries.push({ role: 'system', text: '⚠️ cannot delete the current session while the agent is working — wait or abort first' })
+      return
+    }
     const warning = s.current
       ? '\n\nThis is the current session — you will be switched to the latest remaining session (or a new one).'
       : ''
@@ -2585,11 +2589,12 @@
     }
     if (!message && imageAttachments.length === 0) return
     const images = imageAttachments.map(({ data, mimeType }) => ({ data, mimeType }))
-    entries.push({
+    const userEntry = {
       role: 'user',
       text: message,
       images: imageAttachments.map((a) => a.url),
-    })
+    }
+    entries.push(userEntry)
     input = ''
     attachments = []
     scrollToBottom(true) // sending is an explicit jump to the end
@@ -2598,6 +2603,14 @@
     if (streaming) body.streamingBehavior = 'steer'
     const data = await apiPost('/prompt', body)
     if (!data.success) {
+      // The prompt never reached pi — take the optimistic entry back and
+      // restore the draft so nothing is silently lost on the next
+      // reload: the message text (text attachments already inlined in
+      // it) returns to the input, image attachments to the pending list.
+      const i = entries.lastIndexOf(userEntry)
+      if (i !== -1) entries.splice(i, 1)
+      input = message
+      attachments = imageAttachments
       const text = `⚠️ ${data.error ?? 'prompt rejected'}`
       entries.push({ role: 'assistant', text, mdHtml: renderChatMd(text) })
     }
@@ -2645,6 +2658,12 @@
     const seq = ++chatSeq
     ++sessionsReq
     cancelSessionsIdle()
+    // The backend starts the fresh session on the project's default
+    // model/effort when one is recorded — sync the selects. Runs before
+    // the resets below, which re-assert the empty session path over the
+    // one refreshState just read.
+    await refreshState(seq, pseq)
+    if (seq !== chatSeq) return
     entries = []
     hiddenCount = 0
     currentSessionPath = ''

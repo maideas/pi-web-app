@@ -56,6 +56,27 @@ APP_ROOT = Path(__file__).resolve().parent
 # own names without touching tracked files. Real environment variables
 # win, which keeps one-off overrides on the command line working.
 load_dotenv(APP_ROOT / ".env")
+
+
+def _config_port() -> int:
+    """Validated PORT from the environment (or .env, loaded above).
+
+    PORT names both the bind port and the per-instance registry file
+    (projects-<port>.json), so a typo must fail loudly at startup
+    instead of silently writing projects-<garbage>.json and only
+    blowing up later with a bare ValueError in the __main__ block.
+    """
+    raw = os.environ.get("PORT", "5000")
+    try:
+        port = int(raw)
+    except ValueError:
+        raise SystemExit(f"invalid PORT {raw!r}: must be an integer between 1 and 65535")
+    if not 1 <= port <= 65535:
+        raise SystemExit(f"invalid PORT {port}: must be an integer between 1 and 65535")
+    return port
+
+
+PORT = _config_port()
 # Keyed by port: each instance (each port) keeps its own project list,
 # pinned sessions and remembered files, so several `PORT=... make serve`
 # instances can run concurrently without racing on one file — switch_lock
@@ -64,7 +85,7 @@ load_dotenv(APP_ROOT / ".env")
 # Note: a `make serve PORT=...` override only reaches this lookup because
 # the Makefile exports PORT (command-line make variables are not part of
 # recipe environments by default).
-REGISTRY_PATH = APP_ROOT / f"projects-{os.environ.get('PORT', '5000')}.json"
+REGISTRY_PATH = APP_ROOT / f"projects-{PORT}.json"
 # Everything the web UI may touch (projects, file browser, downloads)
 # lives below this directory. Defaults to the parent of the app dir;
 # override with PI_WEB_WORKSPACE. This confines the *web endpoints* —
@@ -498,6 +519,55 @@ def _canonical_session_path(sf: str | None) -> str | None:
         return sf
 
 
+def apply_project_model(p: PiProcess, project: dict) -> None:
+    """Start a fresh, empty session on the project's default model/effort.
+
+    The default is the model and thinking level the user last selected
+    in this project (recorded by /set_model and /set_thinking in the
+    registry as lastModel/lastThinking); projects without a recorded
+    selection keep pi's global settings default. Best-effort and
+    failure-tolerant: a model that has become unavailable (renamed
+    upstream, credentials removed) is logged and skipped.
+
+    Called on the freshly spawned, still-empty session a PiProcess
+    start creates (before resume_latest_session, which restores the
+    resumed session's own recorded model) and on the session created
+    by the new_session RPC. pi flushes a session file only once it holds
+    a conversation, so this leaves nothing on disk for the throwaway
+    spawn session; on a session that is kept, the recorded model_change
+    makes later resumes restore the same model.
+
+    These calls run under switch_lock on the spawn paths, and a
+    live-but-unresponsive pi would otherwise pin that lock (and every
+    request needing pi) for two full 30 s RPC timeouts each — a short
+    timeout bounds the worst case while leaving a freshly spawned pi
+    several seconds to boot and answer.
+    """
+    model = project.get("lastModel")
+    if (
+        isinstance(model, dict)
+        and isinstance(model.get("provider"), str)
+        and isinstance(model.get("id"), str)
+    ):
+        resp = p.rpc_request(
+            {"type": "set_model", "provider": model["provider"], "modelId": model["id"]},
+            timeout=10.0,
+        )
+        if not resp.get("success"):
+            log.warning(
+                "project default model %s/%s not applied: %s",
+                model["provider"], model["id"], resp.get("error"),
+            )
+    level = project.get("lastThinking")
+    if isinstance(level, str):
+        # pi clamps levels the active model does not support.
+        resp = p.rpc_request(
+            {"type": "set_thinking_level", "level": level}, timeout=10.0
+        )
+        if not resp.get("success"):
+            log.warning("project default thinking level %r not applied: %s", level, resp.get("error"))
+
+
 def resume_latest_session(p: PiProcess, project: dict | None = None) -> None:
     """Point a freshly spawned pi at the project's selected session.
 
@@ -508,7 +578,7 @@ def resume_latest_session(p: PiProcess, project: dict | None = None) -> None:
     that cwd, so the latest one by mtime — excluding the just-created
     file — is the one to resume.
     """
-    resp = p.rpc_request({"type": "get_state"})
+    resp = p.rpc_request({"type": "get_state"}, timeout=10.0)
     if not resp.get("success"):
         return
     sf = _canonical_session_path(resp.get("data", {}).get("sessionFile"))
@@ -523,7 +593,7 @@ def resume_latest_session(p: PiProcess, project: dict | None = None) -> None:
             f = None
         # Only honor it if it still lives in this project's session dir.
         if f is not None and f.is_file() and f.parent == d and str(f) != sf:
-            p.rpc_request({"type": "switch_session", "sessionPath": str(f)})
+            p.rpc_request({"type": "switch_session", "sessionPath": str(f)}, timeout=10.0)
             return
     try:
         files = sorted(d.glob("*.jsonl"), key=lambda f: f.stat().st_mtime, reverse=True)
@@ -531,7 +601,9 @@ def resume_latest_session(p: PiProcess, project: dict | None = None) -> None:
         return
     latest = next((f for f in files if str(f) != sf), None)
     if latest is not None:
-        p.rpc_request({"type": "switch_session", "sessionPath": str(latest)})
+        # Short timeout like the calls above: this runs under switch_lock
+        # on the spawn paths (see apply_project_model).
+        p.rpc_request({"type": "switch_session", "sessionPath": str(latest)}, timeout=10.0)
 
 
 def remember_session(path: str | None) -> None:
@@ -560,6 +632,36 @@ def remember_session(path: str | None) -> None:
                     entry["lastSession"] = path
                 else:
                     entry.pop("lastSession", None)
+                break
+        save_projects(registry)
+
+
+def _update_current_project(fields: dict) -> None:
+    """Persist per-project fields (lastModel, lastThinking, ...) to the
+    registry entry of the current project.
+
+    Same discipline as remember_session: the in-memory project dict and
+    the on-disk registry entry are updated together, loading the registry
+    fresh under switch_lock so concurrent registry writers can't drop
+    each other's updates (last-writer-wins on the whole file). A None
+    value removes the key. switch_lock is not reentrant: never call this
+    while holding it.
+    """
+    project = current["project"]
+    for key, value in fields.items():
+        if value is None:
+            project.pop(key, None)
+        else:
+            project[key] = value
+    with switch_lock:
+        registry = load_projects()
+        for entry in registry:
+            if entry.get("id") == project["id"]:
+                for key, value in fields.items():
+                    if value is None:
+                        entry.pop(key, None)
+                    else:
+                        entry[key] = value
                 break
         save_projects(registry)
 
@@ -611,6 +713,7 @@ def _init_runtime() -> None:
     initial_projects = load_projects() or seed_registry()
     current["project"] = startup_project(initial_projects)
     current["pi"] = PiProcess(current["project"]["path"])
+    apply_project_model(current["pi"], current["project"])
     resume_latest_session(current["pi"])
 
 
@@ -632,6 +735,7 @@ def pi() -> PiProcess:
     with switch_lock:
         if current["pi"] is p and (p is None or not p.is_alive()):
             new_pi = PiProcess(current["project"]["path"])
+            apply_project_model(new_pi, current["project"])
             resume_latest_session(new_pi, current["project"])
             current["pi"] = new_pi
     return current["pi"]
@@ -756,9 +860,14 @@ def events():
     reconnect to pick up the new process's stream.
     """
     source = pi()
-    q = source.subscribe()
 
     def gen():
+        # Subscribe inside the generator so subscribe/unsubscribe share
+        # one lifetime: closing a generator that never started never runs
+        # its finally, and a queue subscribed eagerly in the route would
+        # leak (until the overflow handler kicks it) if the client is
+        # gone before the first write.
+        q = source.subscribe()
         try:
             while True:
                 try:
@@ -851,10 +960,14 @@ def abort_bash():
 
 @app.route("/new_session", methods=["POST"])
 def new_session():
-    resp = pi().rpc_request({"type": "new_session"})
-    if resp.get("success"):
+    p = pi()
+    resp = p.rpc_request({"type": "new_session"})
+    if resp.get("success") and not (resp.get("data") or {}).get("cancelled"):
         # A fresh session is active; the mtime fallback picks it up.
         remember_session(None)
+        # New chats start on the project's last-selected model/effort
+        # (pi would otherwise reset both to the settings defaults).
+        apply_project_model(p, current["project"])
     return jsonify(resp)
 
 
@@ -891,11 +1004,16 @@ def set_model():
     body = _json_dict()
     if body is None or not isinstance(body.get("provider"), str) or not isinstance(body.get("modelId"), str):
         return jsonify({"success": False, "error": "missing provider or modelId"}), 400
-    return jsonify(
-        pi().rpc_request(
-            {"type": "set_model", "provider": body["provider"], "modelId": body["modelId"]}
-        )
+    resp = pi().rpc_request(
+        {"type": "set_model", "provider": body["provider"], "modelId": body["modelId"]}
     )
+    if resp.get("success"):
+        # Remember as this project's default for new chats; projects
+        # without a recorded selection fall back to the global default.
+        _update_current_project(
+            {"lastModel": {"provider": body["provider"], "id": body["modelId"]}}
+        )
+    return jsonify(resp)
 
 
 @app.route("/thinking_levels")
@@ -908,7 +1026,11 @@ def set_thinking():
     body = _json_dict()
     if body is None or not isinstance(body.get("level"), str):
         return jsonify({"success": False, "error": "missing level"}), 400
-    return jsonify(pi().rpc_request({"type": "set_thinking_level", "level": body["level"]}))
+    resp = pi().rpc_request({"type": "set_thinking_level", "level": body["level"]})
+    if resp.get("success"):
+        # Remember as this project's default effort for new chats.
+        _update_current_project({"lastThinking": body["level"]})
+    return jsonify(resp)
 
 
 # Session display names live in the latest "session_info" entry of the
@@ -931,6 +1053,37 @@ def _prune_name_cache(keep: set[str]) -> None:
             _session_name_cache.pop(key, None)
 
 
+# session_info entries are appended (set_session_name appends to the
+# JSONL), so the last one lives near the end of the file — and session
+# files can be many MB. Scan the newest 64KB first and only fall back
+# to a full read when the tail holds no session_info (nothing renamed
+# recently, or more than 64KB appended after the last rename).
+# Binary mode on purpose: text-mode seek() only accepts tell() cookies,
+# and json.loads handles the (UTF-8) bytes directly.
+_SESSION_NAME_TAIL_BYTES = 64 * 1024
+
+
+def _scan_session_info(lines, where: str) -> str | None:
+    """Last session_info display name in the given binary lines."""
+    name = None
+    for line in lines:
+        # Substring test is only a cheap pre-filter: a chat
+        # message containing the literal would match too, so the
+        # parsed entry's type must be checked before its name is
+        # trusted (an attacker-influenced message could otherwise
+        # spoof or reset the display name).
+        if b'"type":"session_info"' not in line:
+            continue
+        try:
+            entry = json.loads(line)
+        except (json.JSONDecodeError, UnicodeDecodeError):
+            log.debug("unparseable session_info line in %s", where)
+            continue
+        if isinstance(entry, dict) and entry.get("type") == "session_info":
+            name = entry.get("name")
+    return name
+
+
 def _session_name(f: Path, mtime: float, size: int) -> str | None:
     key = str(f)
     with _session_name_cache_lock:
@@ -939,21 +1092,16 @@ def _session_name(f: Path, mtime: float, size: int) -> str | None:
         return cached[2]
     name = None
     try:
-        with f.open(errors="replace") as fh:
-            for line in fh:
-                # Substring test is only a cheap pre-filter: a chat
-                # message containing the literal would match too, so the
-                # parsed entry's type must be checked before its name is
-                # trusted (an attacker-influenced message could otherwise
-                # spoof or reset the display name).
-                if '"type":"session_info"' in line:
-                    try:
-                        entry = json.loads(line)
-                    except json.JSONDecodeError:
-                        log.debug("unparseable session_info line in %s", f)
-                        continue
-                    if isinstance(entry, dict) and entry.get("type") == "session_info":
-                        name = entry.get("name")
+        if size > _SESSION_NAME_TAIL_BYTES:
+            with f.open("rb") as fbh:
+                fbh.seek(size - _SESSION_NAME_TAIL_BYTES)
+                # Discard the partial entry the seek landed in — if it
+                # was a session_info, the full-scan fallback re-reads it.
+                fbh.readline()
+                name = _scan_session_info(fbh, key)
+        if name is None:
+            with f.open("rb") as fbh:
+                name = _scan_session_info(fbh, key)
     except OSError:
         log.debug("cannot read session file %s", f)
     with _session_name_cache_lock:
@@ -971,16 +1119,24 @@ def sessions():
     if d is None or not d.is_dir():
         return jsonify({"sessions": [], "currentSession": current_sf})
     try:
-        files = sorted(d.glob("*.jsonl"), key=lambda f: f.stat().st_mtime, reverse=True)[:50]
+        # stat during collection: a session file that vanishes between
+        # glob and stat is simply skipped instead of failing the whole
+        # listing with an empty response (sessions are deleted from
+        # other tabs and by /delete_sessions while the browser idles).
+        statted = []
+        for f in d.glob("*.jsonl"):
+            try:
+                statted.append((f.stat().st_mtime, f))
+            except OSError:
+                continue
     except OSError:
         return jsonify({"sessions": [], "currentSession": current_sf})
     out = []
-    for f in files:
+    for mtime, f in sorted(statted, key=lambda t: t[0], reverse=True)[:50]:
         try:
-            st = f.stat()
-            mtime, size = st.st_mtime, st.st_size
+            size = f.stat().st_size
         except OSError:
-            mtime, size = 0, -1
+            size = -1
         name = _session_name(f, mtime, size)
         out.append(
             {
@@ -1001,16 +1157,23 @@ def delete_sessions():
     Paths are validated against the current session directory so the
     endpoint can't be abused to delete arbitrary files. Deleting the
     active session's file is allowed — the frontend switches to another
-    session (or a new one) right away.
+    session (or a new one) right away — but refused while the agent is
+    streaming or compacting into it: pi's append-only flush would
+    recreate the just-deleted file without its session header, silently
+    resurrecting the session in a split state. Other listed sessions
+    are still deleted in that case.
     """
     body = request.get_json(silent=True)
     if not isinstance(body, dict) or not isinstance(body.get("paths"), list):
         return jsonify({"success": False, "error": "missing paths"}), 400
     state_resp = pi().rpc_request({"type": "get_state"})
-    sf = state_resp.get("data", {}).get("sessionFile") if state_resp.get("success") else None
+    data = state_resp.get("data") or {}
+    sf = data.get("sessionFile") if state_resp.get("success") else None
     if not sf:
         return jsonify({"success": False, "error": "no active session"}), 500
     session_dir = Path(sf).parent.resolve()
+    active = _canonical_session_path(sf)
+    busy = bool(data.get("isStreaming") or data.get("isCompacting"))
     deleted, errors = [], []
     for p in body["paths"]:
         if not isinstance(p, str):
@@ -1026,6 +1189,9 @@ def delete_sessions():
             continue
         if resolved.parent != session_dir or resolved.suffix != ".jsonl":
             errors.append({"path": p, "error": "not a session file"})
+            continue
+        if busy and active and str(resolved) == active:
+            errors.append({"path": p, "error": "the agent is running in this session — wait or abort first"})
             continue
         try:
             resolved.unlink()
@@ -1476,9 +1642,12 @@ def open_project(pid):
         old = current["pi"]
         new_pi = PiProcess(entry["path"])
         try:
-            # Resume the project's session before publishing new_pi or
-            # notifying other tabs, so no request can observe the
-            # freshly spawned empty session.
+            # Apply the project's default model to the fresh spawn session,
+            # then resume the project's session before publishing new_pi
+            # or notifying other tabs, so no request can observe the
+            # freshly spawned empty session (resuming restores the
+            # session's own recorded model, if it has one).
+            apply_project_model(new_pi, entry)
             resume_latest_session(new_pi, entry)
             # Remember as most-recently-opened (restored on next app start).
             for p in projects:
@@ -1501,19 +1670,31 @@ def set_last_file(pid):
     """Remember the file currently open in the viewer for a project.
 
     Stored as `lastFile` in the registry; the frontend restores it when
-    the project is opened (falling back to README.md).
+    the project is opened (falling back to README.md). The path is
+    validated against the project root and stored in its normalized,
+    project-relative form: consumers re-validate on every use anyway,
+    but this keeps absolute paths, ".." segments, and other client junk
+    from persisting in the registry and round-tripping to clients.
     """
     body = request.get_json(silent=True)
-    if not isinstance(body, dict) or not isinstance(body.get("path"), str):
-        return jsonify({"success": False, "error": "missing path"}), 400
+    raw = body.get("path") if isinstance(body, dict) else None
+    if not isinstance(raw, str) or not raw.strip() or "\x00" in raw:
+        return jsonify({"success": False, "error": "missing or invalid path"}), 400
     with switch_lock:
         projects = load_projects()
         entry = next((p for p in projects if p["id"] == pid), None)
         if entry is None:
             return jsonify({"success": False, "error": "unknown project"}), 404
-        entry["lastFile"] = body["path"]
+        try:
+            root = Path(entry["path"]).resolve()
+            resolved = (root / raw.lstrip("/")).resolve()
+        except (OSError, ValueError):
+            return jsonify({"success": False, "error": "invalid path"}), 400
+        if resolved == root or not contained(resolved, root):
+            return jsonify({"success": False, "error": "path outside project"}), 403
+        entry["lastFile"] = str(resolved.relative_to(root))
         save_projects(projects)
-    return jsonify({"success": True})
+    return jsonify({"success": True, "path": entry["lastFile"]})
 
 
 @app.route("/api/projects/<pid>/detach", methods=["POST"])
@@ -1978,6 +2159,9 @@ def index():
     resp.headers["Content-Security-Policy"] = (
         "default-src 'self'; img-src 'self' data: https:; "
         "style-src 'self' 'unsafe-inline'; frame-src 'self'; object-src 'none'; "
+        # The app uses no <base> and posts no forms: pin both so injected
+        # markup cannot smuggle requests past default-src's fallbacks.
+        "base-uri 'none'; form-action 'none'; "
         # No page may embed the app (clickjacking): a remote page could
         # otherwise iframe the LAN URL and overlay-trick clicks into it.
         "frame-ancestors 'none'"
@@ -1988,7 +2172,7 @@ def index():
 
 if __name__ == "__main__":
     logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(name)s: %(message)s")
-    port = int(os.environ.get("PORT", "5000"))
+    port = PORT  # validated at import (see _config_port)
     host = os.environ.get("HOST") or _lan_ip()
     if host not in ("127.0.0.1", "localhost", "::1", "0.0.0.0", "::"):
         # A single bind to the LAN IP would make localhost:5000 stop

@@ -128,7 +128,9 @@ function putCache(key, svg) {
   svgCache.set(key, svg)
 }
 
-export function getCachedMermaidSvg(source, appTheme) {
+// Not exported: an exported cache reader invites relying on the cache's
+// (theme, source) coupling from outside; hydrateMermaid is the only caller.
+function getCachedMermaidSvg(source, appTheme) {
   return svgCache.get(cacheKey(source, appTheme)) ?? null
 }
 
