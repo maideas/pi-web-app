@@ -303,6 +303,8 @@ Browser  <--SSE / REST-->  Flask (app.py)  <--JSONL stdin/stdout-->  pi --mode r
 | [`tests/test_app.py`](tests/test_app.py) | Backend unit and security test suite (mocked `PiProcess`, hermetic workspace) |
 | [`Makefile`](Makefile) | Build/run/test shortcuts (`build`, `run`, `dev`, `serve`, `test`, `check`, `audit`) |
 | [`doc/theme-preview.md`](doc/theme-preview.md) | Demo document for comparing the themes in the file viewer |
+| [`doc/latex-math-demo.md`](doc/latex-math-demo.md) | Example document showcasing LaTeX math (KaTeX) rendering |
+| [`doc/mermaid-demo.md`](doc/mermaid-demo.md) | Example document showcasing Mermaid diagram rendering |
 | [`LICENSE`](LICENSE) | License |
 | [`requirements.txt`](requirements.txt) | Pinned Python dependencies (Flask, gunicorn, python-dotenv) |
 | [`requirements-dev.txt`](requirements-dev.txt) | Development-only tools (pip-audit for `make audit`) |
