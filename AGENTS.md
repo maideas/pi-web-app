@@ -82,6 +82,17 @@ frontend notes.
   on the parsed DOMPurify fragment. Keep the code-copy `<button>`,
   heading ids, `data-lang` and the alert `<svg>` allowed when changing
   `MD_SANITIZE`.
+- LaTeX math (KaTeX) needs its inline `style` attributes for vlist
+  positioning, which `MD_SANITIZE` strips — so the marked math
+  renderers park each rendered, separately sanitized formula in
+  `mathSlots` and emit a `data-math` placeholder, and
+  `renderMarkdown` swaps the placeholders back in *after* the main
+  sanitizer pass (KATEX_SANITIZE keeps MathML plus `<semantics>`/
+  `<annotation>`, `trust: false` disables `\includegraphics`/`\href`/
+  `\url`). Don't "simplify" this two-pass scheme away — moving KaTeX
+  output inline into the markdown string breaks superscript/limit
+  layout, and dropping the pre-sanitize pass opens the exfiltration
+  surface above.
 
 ## pi RPC facts learned the hard way
 

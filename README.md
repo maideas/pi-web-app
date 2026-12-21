@@ -111,8 +111,9 @@ its own registry, pi subprocess, and sessions.
 
 ### Chat
 
-- Markdown rendering, syntax highlighting, collapsible
-  thinking/tool blocks, copy buttons for messages and code blocks
+- Markdown rendering with LaTeX math (KaTeX), syntax highlighting,
+  collapsible thinking/tool blocks, copy buttons for messages and code
+  blocks
 - **Steerable:** the input stays usable while the agent works — send to
   queue a steering message, or abort
 - Image and text-file attachments
@@ -145,11 +146,11 @@ its own registry, pi subprocess, and sessions.
 ### Files
 
 - Project file browser with markdown (incl. working in-page anchor
-  links), HTML, and image preview, git status badges, an in-file
-  git diff view (full file, changed lines highlighted), download, and
-  delete. The browser pane expands on hover (re-measured on directory
-  change, max 80% of the window height) and eases back when the mouse
-  leaves
+  links, LaTeX math), HTML, and image preview, git status badges, an
+  in-file git diff view (full file, changed lines highlighted),
+  download, and delete. The browser pane expands on hover (re-measured
+  on directory change, max 80% of the window height) and eases back
+  when the mouse leaves
 - **Text edit mode:** a syntax-highlighted editor (highlighted
   underlay + transparent textarea) with Ctrl+S save, Esc quit, and
   optimistic concurrency against agent-side edits — a save that would
@@ -220,6 +221,15 @@ commands directly (the `/bash` endpoint).
   `<svg><image>`, `<feImage>`, `<use>`, `<foreignObject>`) are stripped
   by DOMPurify. The markdown file viewer does load `https:` images
   (README badges); `http:` images are blocked everywhere by CSP.
+- **LaTeX math renders with KaTeX but never loads subresources:**
+  formulas (`$…$`, `$$…$$`, `\(…\)`, `\[…\]`) are rendered with
+  `trust: false`, which disables `\includegraphics`, `\href`, and
+  `\url`, and their markup is sanitized with a dedicated DOMPurify
+  profile that keeps only the KaTeX-specific tags/attributes (vlist
+  `style` positioning, MathML incl. the LaTeX source in
+  `<annotation>`). It bypasses the main sanitizer deny-lists via a
+  placeholder scheme — see `mathSlots` in
+  [`web/src/lib/markdown.js`](web/src/lib/markdown.js).
 
 ### Response headers
 
@@ -274,7 +284,7 @@ Browser  <--SSE / REST-->  Flask (app.py)  <--JSONL stdin/stdout-->  pi --mode r
 | [`web/index.html`](web/index.html) | Vite HTML entry |
 | [`web/vite.config.js`](web/vite.config.js) | Vite config; dev-server proxy for the backend endpoints |
 | [`web/jsconfig.json`](web/jsconfig.json) | JS type-checking config (checkJs) for the frontend |
-| [`web/package.json`](web/package.json) | Frontend dependencies (svelte, vite, marked, dompurify, highlight.js, github-slugger) |
+| [`web/package.json`](web/package.json) | Frontend dependencies (svelte, vite, marked, dompurify, highlight.js, katex, github-slugger) |
 | [`gunicorn.conf.py`](gunicorn.conf.py) | Gunicorn config for `make serve` (1 worker, 64 threads, honors `HOST`/`PORT`/`.env` and loopback dual-bind) |
 | [`tests/test_app.py`](tests/test_app.py) | Backend unit and security test suite (mocked `PiProcess`, hermetic workspace) |
 | [`Makefile`](Makefile) | Build/run/test shortcuts (`build`, `run`, `dev`, `serve`, `test`, `check`, `audit`) |

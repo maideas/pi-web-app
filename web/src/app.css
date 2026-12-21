@@ -1108,6 +1108,28 @@ aside {
   border-bottom: 2px solid var(--input-border); /* header rule slightly thicker */
 }
 
+/* KaTeX display math (chat and file viewer share this): give long
+   equations their own horizontal scrollbar instead of overflowing the
+   message bubble or the file-view pane; padding keeps ascenders of
+   tall operators from touching the scrollbar track. */
+.md .katex-display {
+  overflow-x: auto;
+  overflow-y: hidden;
+  padding: 3px 0;
+}
+
+/* KaTeX's default scale (font: 1.21em KaTeX_Main) is tuned for serif
+   body text; against this app's system-ui sans it reads oversized.
+   Keep inline math close to the surrounding text size, and give
+   display math only a small prominence bump. */
+.md .katex {
+  font-size: 1.08em;
+}
+
+.md .katex-display .katex {
+  font-size: 1.15em;
+}
+
 /* Chat message links: use the theme link color (also for :visited)
    instead of the browser default blue/purple */
 .msg a,
